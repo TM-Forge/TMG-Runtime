@@ -10,6 +10,7 @@
 #include <android/looper.h>
 #include <android/window.h>
 #include <android/native_activity.h>
+#include <jni.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_android.h>
 #include <stdio.h>
@@ -31,12 +32,41 @@ typedef struct TmrAndroid {
   int32_t touch_ids[4];
   int started_vm;
   int key_state[256];
+  JNIEnv *jni_env;
 } TmrAndroid;
 
 static double android_now_ms(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+}
+
+static int32_t android_unicode_char(TmrAndroid *a, AInputEvent *event, int keycode, int meta) {
+  if (!a->state || !a->state->activity || !a->state->activity->vm) return -1;
+  if (!a->jni_env) {
+    JavaVM *vm = a->state->activity->vm;
+    if ((*vm)->GetEnv(vm, (void **)&a->jni_env, JNI_VERSION_1_6) != JNI_OK) {
+      if ((*vm)->AttachCurrentThread(vm, (void **)&a->jni_env, NULL) != JNI_OK) { a->jni_env = NULL; return -1; }
+    }
+  }
+  JNIEnv *env = a->jni_env;
+  jclass kcm = (*env)->FindClass(env, "android/view/KeyCharacterMap");
+  if (!kcm) { (*env)->ExceptionClear(env); return -1; }
+  jmethodID load = (*env)->GetStaticMethodID(env, kcm, "load", "(I)Landroid/view/KeyCharacterMap;");
+  jmethodID get = (*env)->GetMethodID(env, kcm, "get", "(II)C");
+  if (!load || !get) { (*env)->ExceptionClear(env); (*env)->DeleteLocalRef(env, kcm); return -1; }
+  int32_t device_id = AInputEvent_getDeviceId(event);
+  jobject map = (*env)->CallStaticObjectMethod(env, kcm, load, device_id);
+  int32_t result = -1;
+  if (map) {
+    result = (int32_t)(*env)->CallIntMethod(env, map, get, keycode, meta);
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); result = -1; }
+    (*env)->DeleteLocalRef(env, map);
+  } else {
+    (*env)->ExceptionClear(env);
+  }
+  (*env)->DeleteLocalRef(env, kcm);
+  return result;
 }
 
 static void emit_key(TmrAndroid *a, AInputEvent *event, int keycode, int meta, int down) {
@@ -93,7 +123,7 @@ static void emit_key(TmrAndroid *a, AInputEvent *event, int keycode, int meta, i
   if (name) { tmr_app_key_event(a->app, name, down); return; }
   char layout[8] = {0};
   int have_layout = 0;
-  int32_t uc = AKeyEvent_getUnicodeChar(event, meta);
+  int32_t uc = android_unicode_char(a, event, keycode, meta);
   if (uc >= 0x20 && uc < 0x7f) {
     layout[0] = (char)tolower((unsigned char)uc);
     layout[1] = 0;
@@ -446,4 +476,5 @@ void android_main(struct android_app *state) {
   }
   destroy_renderer(&a);
   tmr_app_destroy(app);
+  if (a.jni_env && state->activity && state->activity->vm) (*state->activity->vm)->DetachCurrentThread(state->activity->vm);
 }
