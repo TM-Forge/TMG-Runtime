@@ -47,6 +47,16 @@ build_linux() {
   [[ -n "${TMR_KEEP_SYMBOLS:-}" ]] || strip "$OUT/tmr-linux" 2>/dev/null || true
 }
 
+build_windows_setup() {
+  local winsdk_cflags=""
+  if [[ -n "${TMR_WINDOWS_INCLUDE:-}" ]]; then winsdk_cflags="-I$TMR_WINDOWS_INCLUDE"; fi
+  $CC -std=c11 -D_GNU_SOURCE -O2 -Wall -Wextra -Wl,--subsystem,windows $winsdk_cflags \
+    "$ROOT/platform/windows_setup.c" \
+    -luser32 -lgdi32 -lole32 -loleaut32 -luuid -lshell32 -ladvapi32 \
+    -o "$OUT/tmr-windows-setup.exe"
+  strip "$OUT/tmr-windows-setup.exe" 2>/dev/null || true
+}
+
 build_windows() {
   local winsdk_cflags=""
   if [[ -n "${TMR_WINDOWS_INCLUDE:-}" ]]; then winsdk_cflags="-I$TMR_WINDOWS_INCLUDE"; fi
@@ -54,6 +64,7 @@ build_windows() {
     "$ROOT/gfx/vk.c" "$ROOT/platform/win32.c" "$ROOT/platform/win32_main.c" \
     -luser32 -lgdi32 -lole32 -loleaut32 -luuid -lm -o "$OUT/tmr-windows.exe"
   strip "$OUT/tmr-windows.exe" 2>/dev/null || true
+  build_windows_setup
 }
 
 build_headless() {
@@ -66,6 +77,7 @@ case "${1:-all}" in
   fuzz) build_fuzz_tools ;;
   linux) build_linux ;;
   windows) build_windows ;;
+  windows-setup) build_windows_setup ;;
   headless) build_headless ;;
   all)
     build_vm_tools

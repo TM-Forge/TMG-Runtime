@@ -14,6 +14,7 @@ Release assets (tag `vX.Y.Z`):
 |---|---|
 | `tmr-linux` | Linux executable — Wayland + Vulkan only (no X11/XWayland) |
 | `tmr-windows.exe` | Windows executable — Win32 + Vulkan |
+| `tmr-windows-setup.exe` | Windows game installer stub (TMG appends game exe + config + footer) |
 | `tmr-android-template.apk` | Android template with `arm64-v8a` and `x86_64` `libtmr.so` |
 | `*.sha256`, `tmr-manifest.json` | Checksums and format/API version pins |
 
@@ -37,7 +38,7 @@ No cmake/make/gradle; `build.sh` calls the compiler directly.
 ./build.sh vm        # headless VM runner build/tmr-vm
 ./build.sh fuzz      # verifier/loader fuzzer build/tmr-fuzz-verifier
 ./build.sh linux     # build/tmr-linux (needs wayland-client + xkbcommon + asound headers)
-./build.sh windows   # build/tmr-windows.exe (zig cc -target x86_64-windows-gnu)
+./build.sh windows   # build/tmr-windows.exe + build/tmr-windows-setup.exe (zig cc)
 ```
 
 CI (`release.yml`) builds all release assets on `workflow_dispatch` or `v*` tags.

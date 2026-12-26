@@ -79,8 +79,8 @@ jobs:
           printf '#!/bin/sh\nexec /tmp/zig/zig cc -target x86_64-windows-gnu "$@"\n' > /tmp/zig-win-cc
           chmod +x /tmp/zig-win-cc
           CC=/tmp/zig-win-cc ./build.sh windows
-          ls -lh build/tmr-windows.exe
-          file build/tmr-windows.exe
+          ls -lh build/tmr-windows.exe build/tmr-windows-setup.exe
+          file build/tmr-windows.exe build/tmr-windows-setup.exe
 
       - name: Install Android NDK, platform and build-tools
         run: |
@@ -137,16 +137,18 @@ jobs:
           mkdir -p release
           cp build/tmr-linux release/tmr-linux
           cp build/tmr-windows.exe release/tmr-windows.exe
+          cp build/tmr-windows-setup.exe release/tmr-windows-setup.exe
           cp build/tmr-android-template.apk release/tmr-android-template.apk
           chmod +x release/tmr-linux
           cd release
           sha256sum tmr-linux > tmr-linux.sha256
           sha256sum tmr-windows.exe > tmr-windows.exe.sha256
+          sha256sum tmr-windows-setup.exe > tmr-windows-setup.exe.sha256
           sha256sum tmr-android-template.apk > tmr-android-template.apk.sha256
           python3 - <<'PY'
           import hashlib, json, os
           assets = {}
-          for name in ('tmr-linux', 'tmr-windows.exe', 'tmr-android-template.apk'):
+          for name in ('tmr-linux', 'tmr-windows.exe', 'tmr-windows-setup.exe', 'tmr-android-template.apk'):
               h = hashlib.sha256(open(name, 'rb').read()).hexdigest()
               assets[name] = {'sha256': h, 'size': os.path.getsize(name)}
           manifest = {
@@ -177,5 +179,5 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release/* --clobber
           else
-            gh release create "$TAG" release/* --title "TMR $VERSION" --notes "TMR native runtime $VERSION (GPL-3.0-or-later). Runtime binaries built on GitHub Actions: tmr-linux (Linux Wayland/Vulkan), tmr-windows.exe, tmr-android-template.apk."
+            gh release create "$TAG" release/* --title "TMR $VERSION" --notes "TMR native runtime $VERSION (GPL-3.0-or-later). Runtime binaries built on GitHub Actions: tmr-linux (Linux Wayland/Vulkan), tmr-windows.exe, tmr-windows-setup.exe, tmr-android-template.apk."
           fi
