@@ -12,6 +12,7 @@
 #include "tslb.h"
 
 typedef struct Vm Vm;
+typedef struct TmrThreadPool TmrThreadPool;
 
 typedef struct {
   uint32_t func_idx;
@@ -151,6 +152,10 @@ struct Vm {
   int audio_paused;
   int preload_pending;
   int preload_failed;
+  TmrThreadPool *threads;
+  /* Profiler hook */
+  void (*profile_hook)(void *ctx, uint32_t func_idx, const char *name, int enter, double time_ms);
+  void *profile_ctx;
 };
 
 /* vm.c */
@@ -163,6 +168,8 @@ int vm_start(Vm *vm, char *err, size_t errlen);
 int vm_run_to_completion(Vm *vm, char *err, size_t errlen);
 int vm_step(Vm *vm, double now_ms, char *err, size_t errlen);
 int vm_call_value(Vm *vm, Value fn, const Value *args, int argc, Value *result, char *err, size_t errlen);
+int vm_call_index(Vm *vm, uint32_t func_idx, const Value *args, int argc, Value *result, char *err, size_t errlen);
+void vm_set_profile_hook(Vm *vm, void (*hook)(void *, uint32_t, const char *, int, double), void *ctx);
 void vm_error(Vm *vm, const char *fmt, ...);
 void vm_push_root(Vm *vm, Value v);
 void vm_pop_roots(Vm *vm, size_t count);
@@ -179,6 +186,7 @@ ObjObject *tmr_new_object(Vm *vm);
 Env *tmr_new_env(Vm *vm, Env *parent, uint32_t count);
 ObjFunction *tmr_new_function(Vm *vm, uint32_t func_idx, Env *env);
 ObjIterator *tmr_new_iterator(Vm *vm, Value source);
+ObjNative *tmr_new_native(Vm *vm, Value (*fn)(Vm *, void *, int, const Value *), void *ctx);
 void tmr_array_push(Vm *vm, ObjArray *arr, Value value);
 void tmr_gc_collect(Vm *vm);
 void tmr_gc_mark_value(Vm *vm, Value value);
@@ -206,5 +214,17 @@ Value tmr_object_get_cstr(Vm *vm, ObjObject *obj, const char *key);
 bool tmr_string_equal_cstr(ObjString *s, const char *cstr);
 int tmr_string_utf16_index_to_byte(ObjString *s, uint32_t index, bool *found);
 size_t tmr_utf8_encode(uint32_t cp, char *out);
+
+/* threads.c */
+void tmr_threads_mark(Vm *vm);
+void tmr_threads_poll(Vm *vm);
+int tmr_threads_busy(Vm *vm);
+void tmr_threads_free(Vm *vm);
+Value tmr_thread_create(Vm *vm, uint32_t id, Value handler);
+Value tmr_thread_send(Vm *vm, Value target, Value data, Value on_reply);
+Value tmr_thread_list(Vm *vm);
+Value tmr_thread_stop(Vm *vm, Value target);
+char *tmr_value_to_json(Vm *vm, Value value);
+Value tmr_json_to_value(Vm *vm, const char *json);
 
 #endif

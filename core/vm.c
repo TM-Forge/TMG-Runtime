@@ -8,10 +8,18 @@
 #include <stdarg.h>
 #include <math.h>
 #include <time.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 #include "vm.h"
 
 #define TSLB_STR_REF_TAG_MASK 0xffff000000000000ULL
 #define TSLB_STR_REF_TAG 0xfff1000000000000ULL
+
+static double vm_profile_time_ms(void);
 
 static uint32_t rd32(const uint8_t *p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -282,6 +290,7 @@ static void free_all_states(Vm *vm) {
 
 void vm_destroy(Vm *vm) {
   if (!vm) return;
+  tmr_threads_free(vm);
   free_all_states(vm);
   tmr_gc_free_all(vm);
   if (vm->strings) {
@@ -810,6 +819,12 @@ static void vm_run_state(Vm *vm, TmrExecState *state) {
           env->slots[a] = tmr_null();
           break;
         }
+        if (tmr_as_obj(callee)->type == OBJ_NATIVE) {
+          ObjNative *native = (ObjNative *)tmr_as_obj(callee);
+          Value res = native->fn(vm, native->ctx, (int)c, &env->slots[b + 1]);
+          env->slots[a] = res;
+          break;
+        }
         ObjFunction *cfnobj = TMR_AS_FUNCTION(callee);
         if (cfnobj->func_idx >= vm->function_count) { vm_error(vm, "invalid function index"); break; }
         TmrFunction *cfn = &vm->functions[cfnobj->func_idx];
@@ -1002,6 +1017,8 @@ int vm_start(Vm *vm, char *err, size_t errlen) {
 
 int vm_step(Vm *vm, double now_ms, char *err, size_t errlen) {
   vm->now_ms = now_ms;
+  tmr_threads_poll(vm);
+  if (vm->had_error) { set_error(err, errlen, "%s", vm->error_message); return 0; }
   for (int rounds = 0; rounds < 1000; rounds++) {
     bool did = false;
     TmrExecState *s = vm->states;
@@ -1027,7 +1044,7 @@ int vm_step(Vm *vm, double now_ms, char *err, size_t errlen) {
 int vm_run_to_completion(Vm *vm, char *err, size_t errlen) {
   vm->now_ms = 0;
   if (!vm_start(vm, err, errlen)) return 0;
-  for (int cycles = 0; cycles < 1000000; cycles++) {
+  for (int cycles = 0; cycles < 2000000; cycles++) {
     bool any = false;
     double next_wake = 0;
     for (TmrExecState *s = vm->states; s; s = s->next) {
@@ -1036,8 +1053,15 @@ int vm_run_to_completion(Vm *vm, char *err, size_t errlen) {
         any = true;
       }
     }
-    if (!any) return 1;
-    if (next_wake > vm->now_ms) vm->now_ms = next_wake;
+    tmr_threads_poll(vm);
+    if (vm->had_error) { set_error(err, errlen, "%s", vm->error_message); return 0; }
+    if (!any && !tmr_threads_busy(vm)) return 1;
+    if (any) {
+      if (next_wake > vm->now_ms) vm->now_ms = next_wake;
+    } else {
+      struct timespec ts = {0, 1000000};
+      nanosleep(&ts, NULL);
+    }
     if (!vm_step(vm, vm->now_ms, err, errlen)) return 0;
   }
   set_error(err, errlen, "script did not finish (coroutine loop)");
@@ -1061,12 +1085,59 @@ int vm_call_value(Vm *vm, Value fnval, const Value *args, int argc, Value *resul
   if (copy > fn->num_slots) copy = fn->num_slots;
   for (uint32_t i = 0; i < copy; i++) env->slots[i] = args[i];
   state_push_frame(state, fnobj->func_idx, env, 0, 0);
+  if (vm->profile_hook) vm->profile_hook(vm->profile_ctx, fnobj->func_idx, fn->name, 1, 0);
+  double t0 = vm_profile_time_ms();
   vm_run_state(vm, state);
+  if (vm->profile_hook) vm->profile_hook(vm->profile_ctx, fnobj->func_idx, fn->name, 0, vm_profile_time_ms() - t0);
   if (vm->had_error) { set_error(err, errlen, "%s", vm->error_message); return 0; }
   if (state->suspended) {
     if (result) *result = tmr_null();
     return 1;
   }
+  Value res = state->return_value;
+  state_free(vm, state);
+  if (result) *result = res;
+  return 1;
+}
+
+static double vm_profile_time_ms(void) {
+#ifdef _WIN32
+  static LARGE_INTEGER freq;
+  if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  return (double)now.QuadPart * 1000.0 / (double)freq.QuadPart;
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+#endif
+}
+
+void vm_set_profile_hook(Vm *vm, void (*hook)(void *, uint32_t, const char *, int, double), void *ctx) {
+  vm->profile_hook = hook;
+  vm->profile_ctx = ctx;
+}
+
+int vm_call_index(Vm *vm, uint32_t func_idx, const Value *args, int argc, Value *result, char *err, size_t errlen) {
+  if (result) *result = tmr_null();
+  if (func_idx >= vm->function_count) { set_error(err, errlen, "invalid function index"); return 0; }
+  TmrFunction *fn = &vm->functions[func_idx];
+  TmrExecState *state = state_new(vm);
+  state->is_coroutine = 1;
+  Env *parent = (fn->module_idx < vm->module_count) ? vm->modules[fn->module_idx].env : NULL;
+  Env *env = tmr_new_env(vm, parent, fn->num_slots);
+  uint32_t copy = argc < 0 ? 0 : (uint32_t)argc;
+  if (copy > fn->arity) copy = fn->arity;
+  if (copy > fn->num_slots) copy = fn->num_slots;
+  for (uint32_t i = 0; i < copy; i++) env->slots[i] = args[i];
+  state_push_frame(state, func_idx, env, 0, 0);
+  if (vm->profile_hook) vm->profile_hook(vm->profile_ctx, func_idx, fn->name, 1, 0);
+  double t0 = vm_profile_time_ms();
+  vm_run_state(vm, state);
+  if (vm->profile_hook) vm->profile_hook(vm->profile_ctx, func_idx, fn->name, 0, vm_profile_time_ms() - t0);
+  if (vm->had_error) { set_error(err, errlen, "%s", vm->error_message); return 0; }
+  if (state->suspended) { if (result) *result = tmr_null(); return 1; }
   Value res = state->return_value;
   state_free(vm, state);
   if (result) *result = res;

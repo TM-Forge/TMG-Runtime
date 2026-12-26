@@ -17,16 +17,16 @@ COMMON_CFLAGS="-std=c11 -D_GNU_SOURCE -O2 -Wall -Wextra -Wno-unused-function -I$
 COMMON_LIBS="-lm -ldl -lpthread ${TMR_EXTRA_LIBS:-}"
 
 build_vm_tools() {
-  $CC $COMMON_CFLAGS "$ROOT/core/vm.c" "$ROOT/core/gc.c" "$ROOT/core/stdlib.c" \
-    "$ROOT/tests/vm_runner.c" -lm -o "$OUT/tmr-vm"
+  $CC $COMMON_CFLAGS "$ROOT/core/vm.c" "$ROOT/core/gc.c" "$ROOT/core/stdlib.c" "$ROOT/core/threads.c" \
+    "$ROOT/tests/vm_runner.c" -lm -lpthread -o "$OUT/tmr-vm"
 }
 
 build_fuzz_tools() {
   $CC $COMMON_CFLAGS -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
-    "$ROOT/core/vm.c" "$ROOT/core/gc.c" "$ROOT/core/stdlib.c" \
-    "$ROOT/tests/fuzz_verifier.c" -lm -o "$OUT/tmr-fuzz-verifier" 2>/dev/null || \
-  $CC $COMMON_CFLAGS "$ROOT/core/vm.c" "$ROOT/core/gc.c" "$ROOT/core/stdlib.c" \
-    "$ROOT/tests/fuzz_verifier.c" -lm -o "$OUT/tmr-fuzz-verifier"
+    "$ROOT/core/vm.c" "$ROOT/core/gc.c" "$ROOT/core/stdlib.c" "$ROOT/core/threads.c" \
+    "$ROOT/tests/fuzz_verifier.c" -lm -lpthread -o "$OUT/tmr-fuzz-verifier" 2>/dev/null || \
+  $CC $COMMON_CFLAGS "$ROOT/core/vm.c" "$ROOT/core/gc.c" "$ROOT/core/stdlib.c" "$ROOT/core/threads.c" \
+    "$ROOT/tests/fuzz_verifier.c" -lm -lpthread -o "$OUT/tmr-fuzz-verifier"
 }
 
 build_linux() {

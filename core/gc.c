@@ -136,6 +136,14 @@ ObjIterator *tmr_new_iterator(Vm *vm, Value source) {
   return it;
 }
 
+ObjNative *tmr_new_native(Vm *vm, Value (*fn)(Vm *, void *, int, const Value *), void *ctx) {
+  ObjNative *n = (ObjNative *)tmr_alloc(vm, sizeof(ObjNative));
+  n->fn = fn;
+  n->ctx = ctx;
+  link_object(vm, &n->obj, OBJ_NATIVE, sizeof(ObjNative));
+  return n;
+}
+
 static void mark_obj_internal(Vm *vm, Obj *obj) {
   if (!obj || obj->marked) return;
   obj->marked = 1;
@@ -172,6 +180,7 @@ static void mark_obj_internal(Vm *vm, Obj *obj) {
       break;
     }
     case OBJ_COROUTINE:
+    case OBJ_NATIVE:
       break;
   }
 }
@@ -196,6 +205,7 @@ void tmr_gc_mark_roots(Vm *vm) {
   tmr_gc_mark_value(vm, vm->game_update);
   tmr_gc_mark_value(vm, vm->game_draw);
   tmr_gc_mark_value(vm, vm->fullscreen_callback);
+  tmr_threads_mark(vm);
   for (TmrExecState *s = vm->states; s; s = s->next) {
     for (int i = 0; i < s->frame_count; i++) {
       if (s->frames[i].env) tmr_gc_mark_obj(vm, &s->frames[i].env->obj);

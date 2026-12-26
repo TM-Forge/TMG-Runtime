@@ -96,7 +96,7 @@ bool tmr_truthy(Value v) {
 bool tmr_value_is_string(Value v) { return TMR_IS_OBJ(v) && tmr_as_obj(v)->type == OBJ_STRING; }
 bool tmr_value_is_array(Value v) { return TMR_IS_OBJ(v) && tmr_as_obj(v)->type == OBJ_ARRAY; }
 bool tmr_value_is_object(Value v) { return TMR_IS_OBJ(v) && tmr_as_obj(v)->type == OBJ_OBJECT; }
-bool tmr_value_is_function(Value v) { return TMR_IS_OBJ(v) && tmr_as_obj(v)->type == OBJ_FUNCTION; }
+bool tmr_value_is_function(Value v) { return TMR_IS_OBJ(v) && (tmr_as_obj(v)->type == OBJ_FUNCTION || tmr_as_obj(v)->type == OBJ_NATIVE); }
 
 /* Shortest round-trip decimal formatting similar to JavaScript Number#toString. */
 static void js_number_to_string(double d, char *out, size_t outlen) {
@@ -612,23 +612,13 @@ Value tmr_call_builtin(Vm *vm, uint32_t id, const Value *args, int argc) {
       return tmr_number((double)arr->len);
     }
     case BI_CREATE_THREAD:
+      return tmr_thread_create(vm, argc > 0 ? (uint32_t)tmr_to_number(vm, args[0]) : 0, argc > 1 ? args[1] : tmr_null());
     case BI_SEND:
+      return tmr_thread_send(vm, argc > 0 ? args[0] : tmr_null(), argc > 1 ? args[1] : tmr_null(), argc > 2 ? args[2] : tmr_null());
     case BI_STOP_THREAD:
-      return tmr_null();
-    case BI_LIST_THREADS: {
-      ObjArray *arr = tmr_new_array(vm, 1);
-      vm_push_root(vm, tmr_obj_value(arr));
-      ObjObject *thread = tmr_new_object(vm);
-      vm_push_root(vm, tmr_obj_value(thread));
-      Value id = tmr_number(0);
-      vm_push_root(vm, id);
-      tmr_object_set_cstr(vm, thread, "id", id);
-      tmr_object_set_cstr(vm, thread, "isMain", tmr_bool(true));
-      tmr_object_set_cstr(vm, thread, "status", tmr_obj_value(tmr_new_string_value(vm, "main")));
-      tmr_array_push(vm, arr, tmr_obj_value(thread));
-      vm_pop_roots(vm, 3);
-      return tmr_obj_value(arr);
-    }
+      return tmr_thread_stop(vm, argc > 0 ? args[0] : tmr_null());
+    case BI_LIST_THREADS:
+      return tmr_thread_list(vm);
     case BI_ABS: return tmr_number(fabs(tmr_to_number(vm, argc > 0 ? args[0] : tmr_null())));
     case BI_SQRT: return tmr_number(sqrt(tmr_to_number(vm, argc > 0 ? args[0] : tmr_null())));
     case BI_POW: return tmr_number(pow(tmr_to_number(vm, argc > 0 ? args[0] : tmr_null()), tmr_to_number(vm, argc > 1 ? args[1] : tmr_null())));

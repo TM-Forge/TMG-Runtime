@@ -57,7 +57,8 @@ typedef enum {
   OBJ_FUNCTION = 4,
   OBJ_ENV = 5,
   OBJ_ITERATOR = 6,
-  OBJ_COROUTINE = 7
+  OBJ_COROUTINE = 7,
+  OBJ_NATIVE = 8
 } ObjType;
 
 struct Obj {
@@ -123,6 +124,14 @@ typedef struct {
   Obj obj;
   TmrExecState *state;
 } ObjCoroutine;
+
+typedef struct Vm Vm;
+
+typedef struct {
+  Obj obj;
+  Value (*fn)(Vm *vm, void *ctx, int argc, const Value *args);
+  void *ctx;
+} ObjNative;
 
 static inline Obj *tmr_as_obj(Value v) {
   return (Obj *)(uintptr_t)(v & TMR_PTR_MASK);
