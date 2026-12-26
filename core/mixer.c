@@ -8,6 +8,12 @@
 #include <pthread.h>
 #if defined(_WIN32)
 #define TMR_NO_ALSA 1
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <objbase.h>
+#include <initguid.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
 #elif defined(__ANDROID__)
 #include <aaudio/AAudio.h>
 #else
@@ -36,7 +42,12 @@ typedef struct TmrVoice {
 struct TmrMixer {
   TmrApp *app;
   void *lib;
-#if defined(__ANDROID__)
+#if defined(_WIN32)
+  IAudioClient *wasapi_client;
+  IAudioRenderClient *wasapi_render;
+  UINT32 wasapi_frames;
+  int wasapi_com_init;
+#elif defined(__ANDROID__)
   AAudioStream *aaudio;
 #elif !defined(TMR_NO_ALSA)
   snd_pcm_t *pcm;
@@ -107,6 +118,16 @@ static void *mixer_thread(void *arg) {
   int16_t *out = (int16_t *)malloc((size_t)frames * 2 * sizeof(int16_t));
   if (!out) abort();
   while (m->running) {
+#if defined(_WIN32)
+    if (m->wasapi_client && m->wasapi_render) {
+      UINT32 padding = 0;
+      while (m->running) {
+        if (FAILED(m->wasapi_client->lpVtbl->GetCurrentPadding(m->wasapi_client, &padding))) break;
+        if (m->wasapi_frames >= padding + (UINT32)frames) break;
+        Sleep(4);
+      }
+    }
+#endif
     memset(out, 0, (size_t)frames * 2 * sizeof(int16_t));
     pthread_mutex_lock(&m->lock);
     int paused = m->paused;
@@ -159,7 +180,15 @@ static void *mixer_thread(void *arg) {
       }
     }
     pthread_mutex_unlock(&m->lock);
-#if defined(__ANDROID__)
+#if defined(_WIN32)
+    if (m->wasapi_render && m->wasapi_client) {
+      BYTE *data = NULL;
+      if (SUCCEEDED(m->wasapi_render->lpVtbl->GetBuffer(m->wasapi_render, frames, &data)) && data) {
+        memcpy(data, out, (size_t)frames * 2 * sizeof(int16_t));
+        m->wasapi_render->lpVtbl->ReleaseBuffer(m->wasapi_render, frames, 0);
+      }
+    }
+#elif defined(__ANDROID__)
     if (m->aaudio) AAudioStream_write(m->aaudio, out, frames, 1000000000LL);
 #elif !defined(TMR_NO_ALSA)
     if (m->pcm) {
@@ -196,6 +225,36 @@ TmrMixer *tmr_mixer_create(TmrApp *app, char *err, size_t errlen) {
       }
     }
     if (!m->aaudio) fprintf(stderr, "warning: AAudio output unavailable; mixer runs silently\n");
+  }
+#elif defined(_WIN32)
+  {
+    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (SUCCEEDED(hr)) m->wasapi_com_init = 1;
+    IMMDeviceEnumerator *enumerator = NULL;
+    IMMDevice *device = NULL;
+    WAVEFORMATEX wf;
+    memset(&wf, 0, sizeof(wf));
+    wf.wFormatTag = WAVE_FORMAT_PCM;
+    wf.nChannels = 2;
+    wf.nSamplesPerSec = 48000;
+    wf.wBitsPerSample = 16;
+    wf.nBlockAlign = 4;
+    wf.nAvgBytesPerSec = 48000 * 4;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&enumerator)) && enumerator) {
+      if (SUCCEEDED(enumerator->lpVtbl->GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &device)) && device) {
+        if (SUCCEEDED(device->lpVtbl->Activate(device, &IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&m->wasapi_client)) && m->wasapi_client) {
+          if (SUCCEEDED(m->wasapi_client->lpVtbl->Initialize(m->wasapi_client, AUDCLNT_SHAREMODE_SHARED, 0, 1000000, 0, &wf, NULL))) {
+            if (SUCCEEDED(m->wasapi_client->lpVtbl->GetBufferSize(m->wasapi_client, &m->wasapi_frames)) &&
+                SUCCEEDED(m->wasapi_client->lpVtbl->GetService(m->wasapi_client, &IID_IAudioRenderClient, (void **)&m->wasapi_render))) {
+              m->wasapi_client->lpVtbl->Start(m->wasapi_client);
+            }
+          }
+        }
+        device->lpVtbl->Release(device);
+      }
+      enumerator->lpVtbl->Release(enumerator);
+    }
+    if (!m->wasapi_render) fprintf(stderr, "warning: WASAPI output unavailable; mixer runs silently\n");
   }
 #elif !defined(TMR_NO_ALSA)
   if (load_alsa(m)) {
@@ -240,7 +299,12 @@ void tmr_mixer_destroy(TmrMixer *m) {
   }
   m->clips = NULL;
   pthread_mutex_unlock(&m->lock);
-#if defined(__ANDROID__)
+#if defined(_WIN32)
+  if (m->wasapi_client) m->wasapi_client->lpVtbl->Stop(m->wasapi_client);
+  if (m->wasapi_render) m->wasapi_render->lpVtbl->Release(m->wasapi_render);
+  if (m->wasapi_client) m->wasapi_client->lpVtbl->Release(m->wasapi_client);
+  if (m->wasapi_com_init) CoUninitialize();
+#elif defined(__ANDROID__)
   if (m->aaudio) { AAudioStream_requestStop(m->aaudio); AAudioStream_close(m->aaudio); }
 #elif !defined(TMR_NO_ALSA)
   if (m->pcm && m->fn_close) m->fn_close(m->pcm);

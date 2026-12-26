@@ -111,7 +111,8 @@ jobs:
           "$TOOLCHAIN/aarch64-linux-android26-clang" $CFLAGS -shared -Wl,-z,max-page-size=16384 $FILES -landroid -llog -laaudio -lm -ldl -o android-libs/arm64-v8a/libtmr.so
           "$TOOLCHAIN/x86_64-linux-android26-clang" $CFLAGS -shared -Wl,-z,max-page-size=16384 $FILES -landroid -llog -laaudio -lm -ldl -o android-libs/x86_64/libtmr.so
           ls -lh android-libs/*/libtmr.so
-          "$AAPT2" link --manifest platform/android/AndroidManifest.xml -I "$ANDROID_JAR" -o build/tmr-android-base.apk --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 1.0.0
+          "$AAPT2" compile --dir platform/android/res -o build/tmr-android-res.zip
+          "$AAPT2" link --manifest platform/android/AndroidManifest.xml -I "$ANDROID_JAR" -R build/tmr-android-res.zip -o build/tmr-android-base.apk --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 1.0.0
           python3 - <<'PY'
           import zipfile, os
           base = 'build/tmr-android-base.apk'

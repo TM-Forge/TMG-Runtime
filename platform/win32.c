@@ -172,12 +172,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
       TOUCHINPUT *inputs = (TOUCHINPUT *)malloc(sizeof(TOUCHINPUT) * (count ? count : 1));
       if (inputs && GetTouchInputInfo((HTOUCHINPUT)lparam, count, inputs, sizeof(TOUCHINPUT))) {
         for (UINT i = 0; i < count; i++) {
-          int slot = (int)((inputs[i].dwID & 0x3));
+          int slot = (int)(inputs[i].dwID % 4);
           double x = inputs[i].x / 100.0, y = inputs[i].y / 100.0;
-          if (w->app) tmr_app_touch_event(w->app, slot, (inputs[i].dwFlags & TOUCHEVENTF_DOWN) ? 1 : ((inputs[i].dwFlags & TOUCHEVENTF_UP) ? 0 : 1), x, y);
           if (inputs[i].dwFlags & TOUCHEVENTF_UP) {
-            /* slot released */
-            slot = (int)(inputs[i].dwID % 4);
+            if (w->app) tmr_app_touch_event(w->app, slot, 0, 0, 0);
+          } else {
+            if (w->app) tmr_app_touch_event(w->app, slot, 1, x, y);
           }
         }
         CloseTouchInputHandle((HTOUCHINPUT)lparam);
