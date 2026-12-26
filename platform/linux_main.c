@@ -72,6 +72,9 @@ int main(int argc, char **argv) {
     tmr_app_destroy(app);
     return 1;
   }
+  if (app->icon_rgba && app->icon_width > 0 && app->icon_height > 0) {
+    tmr_wayland_set_icon(wl, app->icon_rgba, app->icon_width, app->icon_height);
+  }
   tmr_wayland_set_app(wl, app);
   app->platform_ctx = wl;
   app->platform_set_fullscreen = platform_fullscreen_hook;

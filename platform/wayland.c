@@ -17,12 +17,18 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include "wayland.h"
 #include "xdg-shell-client-protocol.h"
+#include "xdg-toplevel-icon-client-protocol.h"
 
 struct TmrWayland {
   TmrApp *app;
   struct wl_display *display;
   struct wl_registry *registry;
   struct wl_compositor *compositor;
+  struct wl_shm *shm;
+  struct xdg_toplevel_icon_manager_v1 *icon_manager;
+  struct wl_buffer *icon_buffer;
+  void *icon_data;
+  size_t icon_data_size;
   struct wl_seat *seat;
   struct wl_keyboard *keyboard;
   struct wl_pointer *pointer;
@@ -406,10 +412,27 @@ static const struct wl_seat_listener seat_listener = {
 
 /* ------------------------------ registry -------------------------------- */
 
+static void icon_manager_size(void *data, struct xdg_toplevel_icon_manager_v1 *manager, int32_t size) {
+  (void)data; (void)manager; (void)size;
+}
+static void icon_manager_done(void *data, struct xdg_toplevel_icon_manager_v1 *manager) {
+  (void)data; (void)manager;
+}
+static const struct xdg_toplevel_icon_manager_v1_listener icon_manager_listener = {
+  .icon_size = icon_manager_size,
+  .done = icon_manager_done,
+};
+
 static void registry_global(void *data, struct wl_registry *registry, uint32_t name, const char *interface, uint32_t version) {
   TmrWayland *w = (TmrWayland *)data;
   if (strcmp(interface, wl_compositor_interface.name) == 0) {
     w->compositor = (struct wl_compositor *)wl_registry_bind(registry, name, &wl_compositor_interface, version < 4 ? version : 4);
+  } else if (strcmp(interface, wl_shm_interface.name) == 0) {
+    w->shm = (struct wl_shm *)wl_registry_bind(registry, name, &wl_shm_interface, 1);
+  } else if (strcmp(interface, xdg_toplevel_icon_manager_v1_interface.name) == 0) {
+    w->icon_manager = (struct xdg_toplevel_icon_manager_v1 *)wl_registry_bind(
+        registry, name, &xdg_toplevel_icon_manager_v1_interface, 1);
+    xdg_toplevel_icon_manager_v1_add_listener(w->icon_manager, &icon_manager_listener, w);
   } else if (strcmp(interface, xdg_wm_base_interface.name) == 0) {
     w->wm_base = (struct xdg_wm_base *)wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
   } else if (strcmp(interface, wl_seat_interface.name) == 0) {
@@ -566,9 +589,13 @@ void tmr_wayland_destroy(TmrWayland *w) {
   if (w->touch) wl_touch_destroy(w->touch);
   if (w->seat) wl_seat_destroy(w->seat);
   if (w->toplevel) xdg_toplevel_destroy(w->toplevel);
+  if (w->icon_buffer) wl_buffer_destroy(w->icon_buffer);
+  if (w->icon_data) munmap(w->icon_data, w->icon_data_size);
+  if (w->icon_manager) xdg_toplevel_icon_manager_v1_destroy(w->icon_manager);
   if (w->xdg_surface) xdg_surface_destroy(w->xdg_surface);
   if (w->surface) wl_surface_destroy(w->surface);
   if (w->wm_base) xdg_wm_base_destroy(w->wm_base);
+  if (w->shm) wl_shm_destroy(w->shm);
   if (w->compositor) wl_compositor_destroy(w->compositor);
   if (w->registry) wl_registry_destroy(w->registry);
   if (w->display) wl_display_disconnect(w->display);
@@ -621,6 +648,50 @@ int tmr_wayland_take_resize(TmrWayland *w, int *width, int *height) {
   *width = w->logical_w;
   *height = w->logical_h;
   return 1;
+}
+
+void tmr_wayland_set_icon(TmrWayland *w, const uint8_t *rgba, int width, int height) {
+  if (!w || !w->icon_manager || !w->shm || !w->toplevel || !rgba || width <= 0 || height <= 0) return;
+  if (w->icon_buffer) return;
+  int size = width < height ? width : height;
+  if (size > 512) size = 512;
+  size_t stride = (size_t)size * 4;
+  size_t bytes = stride * (size_t)size;
+  int fd = memfd_create("tmr-icon", MFD_CLOEXEC);
+  if (fd < 0) return;
+  if (ftruncate(fd, (off_t)bytes) < 0) { close(fd); return; }
+  void *data = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if (data == MAP_FAILED) { close(fd); return; }
+  int x0 = (width - size) / 2, y0 = (height - size) / 2;
+  uint8_t *dst = (uint8_t *)data;
+  for (int y = 0; y < size; y++) {
+    for (int x = 0; x < size; x++) {
+      const uint8_t *src = rgba + ((size_t)(y0 + y) * (size_t)width + (size_t)(x0 + x)) * 4;
+      uint8_t a = src[3];
+      uint8_t *d = dst + (size_t)y * stride + (size_t)x * 4;
+      /* ARGB8888 in little-endian memory is B,G,R,A; premultiply alpha. */
+      d[0] = (uint8_t)((src[2] * a + 127) / 255);
+      d[1] = (uint8_t)((src[1] * a + 127) / 255);
+      d[2] = (uint8_t)((src[0] * a + 127) / 255);
+      d[3] = a;
+    }
+  }
+  struct wl_shm_pool *pool = wl_shm_create_pool(w->shm, fd, (int32_t)bytes);
+  if (!pool) { munmap(data, bytes); close(fd); return; }
+  struct wl_buffer *buffer = wl_shm_pool_create_buffer(
+      pool, 0, size, size, (int32_t)stride, WL_SHM_FORMAT_ARGB8888);
+  wl_shm_pool_destroy(pool);
+  close(fd);
+  if (!buffer) { munmap(data, bytes); return; }
+  struct xdg_toplevel_icon_v1 *icon = xdg_toplevel_icon_manager_v1_create_icon(w->icon_manager);
+  xdg_toplevel_icon_v1_add_buffer(icon, buffer, 1);
+  xdg_toplevel_icon_manager_v1_set_icon(w->icon_manager, w->toplevel, icon);
+  xdg_toplevel_icon_v1_destroy(icon);
+  w->icon_buffer = buffer;
+  w->icon_data = data;
+  w->icon_data_size = bytes;
+  wl_surface_commit(w->surface);
+  wl_display_flush(w->display);
 }
 
 void tmr_wayland_set_fullscreen(TmrWayland *w, int fullscreen) {

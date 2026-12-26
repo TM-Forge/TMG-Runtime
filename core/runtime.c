@@ -77,6 +77,7 @@ static void config_load(TmrApp *app) {
   app->cfg_height = 720;
   snprintf(app->title, sizeof(app->title), "TMR Game");
   snprintf(app->orientation, sizeof(app->orientation), "landscape");
+  app->icon_path[0] = '\0';
   if (!cfg) return;
   char *text = (char *)malloc(cfg->data_size + 1);
   if (!text) abort();
@@ -95,6 +96,7 @@ static void config_load(TmrApp *app) {
       else if (strcmp(k, "height") == 0) app->cfg_height = atoi(v);
       else if (strcmp(k, "orientation") == 0) snprintf(app->orientation, sizeof(app->orientation), "%s", v);
       else if (strcmp(k, "appId") == 0) snprintf(app->app_id, sizeof(app->app_id), "%s", v);
+      else if (strcmp(k, "icon") == 0) snprintf(app->icon_path, sizeof(app->icon_path), "%s", v);
     }
     line = nl ? nl + 1 : NULL;
   }
@@ -364,6 +366,16 @@ TmrApp *tmr_app_create(TmrPack *pack, char *err, size_t errlen) {
       app->images[app->image_count].height = e->height;
       app->images[app->image_count].rgba = e->data;
       app->image_count++;
+    }
+  }
+  if (app->icon_path[0]) {
+    TmrImageAsset *icon = find_image_asset(app, app->icon_path);
+    if (icon) {
+      app->icon_rgba = icon->rgba;
+      app->icon_width = (int)icon->width;
+      app->icon_height = (int)icon->height;
+    } else {
+      fprintf(stderr, "warning: icon image not found in pack: %s\n", app->icon_path);
     }
   }
   TmrPackEntry *font_entry = tmr_pack_find_type(&app->pack, TMPK_TYPE_FONT);

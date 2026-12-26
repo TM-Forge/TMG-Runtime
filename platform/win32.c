@@ -209,6 +209,8 @@ TmrWin32 *tmr_win32_create(int width, int height, const char *title,
   wc.hInstance = w->hinstance;
   wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
   wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+  HICON app_icon = LoadIconW(w->hinstance, MAKEINTRESOURCEW(1));
+  if (app_icon) { wc.hIcon = app_icon; wc.hIconSm = app_icon; }
   wc.lpszClassName = WINDOW_CLASS;
   if (!RegisterClassExW(&wc)) {
     DWORD e = GetLastError();
@@ -222,6 +224,10 @@ TmrWin32 *tmr_win32_create(int width, int height, const char *title,
                             CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top,
                             NULL, NULL, w->hinstance, w);
   if (!w->hwnd) { w32_err(err, errlen, "failed to create Win32 window"); free(w); return NULL; }
+  if (app_icon) {
+    SendMessageW(w->hwnd, WM_SETICON, ICON_BIG, (LPARAM)app_icon);
+    SendMessageW(w->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)app_icon);
+  }
   RegisterTouchWindow(w->hwnd, 0);
   ShowWindow(w->hwnd, SW_SHOW);
   UpdateWindow(w->hwnd);

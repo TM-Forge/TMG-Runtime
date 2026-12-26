@@ -17,4 +17,5 @@ int tmr_wayland_width(TmrWayland *wl);
 int tmr_wayland_height(TmrWayland *wl);
 int tmr_wayland_take_resize(TmrWayland *wl, int *width, int *height);
 void tmr_wayland_set_fullscreen(TmrWayland *wl, int fullscreen);
+void tmr_wayland_set_icon(TmrWayland *wl, const uint8_t *rgba, int width, int height);
 #endif

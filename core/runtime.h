@@ -40,6 +40,9 @@ typedef struct TmrApp {
   char title[256];
   char orientation[32];
   char app_id[256];
+  char icon_path[256];
+  const uint8_t *icon_rgba;
+  int icon_width, icon_height;
   int quit_requested;
   int presented_frames;
   int frame_presented;

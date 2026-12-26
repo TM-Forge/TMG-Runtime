@@ -41,6 +41,7 @@ build_linux() {
   fi
   $CC $COMMON_CFLAGS $extra_cflags "${CORE_SOURCES[@]}" \
     "$ROOT/gfx/vk.c" "$ROOT/platform/wayland.c" "$ROOT/platform/xdg-shell-protocol.c" \
+    "$ROOT/platform/xdg-toplevel-icon-protocol.c" \
     "$ROOT/platform/linux_main.c" \
     $extra_libs $COMMON_LIBS -o "$OUT/tmr-linux"
   [[ -n "${TMR_KEEP_SYMBOLS:-}" ]] || strip "$OUT/tmr-linux" 2>/dev/null || true
