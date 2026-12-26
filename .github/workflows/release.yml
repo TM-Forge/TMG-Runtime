@@ -1,0 +1,178 @@
+name: Build and Release TMR
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (e.g. 0.1.0)
+        required: true
+        default: '0.1.0'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout TMR
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libasound2-dev \
+            weston mesa-vulkan-drivers python3 unzip
+
+      - name: Setup Node.js (conformance tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Linux runtime, VM and verifier fuzzer
+        run: |
+          chmod +x build.sh
+          ./build.sh linux
+          ./build.sh vm
+          ./build.sh fuzz
+          ls -lh build/
+          file build/tmr-linux
+
+      - name: Verify VM, fuzz verifier and conformance against TMG compiler
+        run: |
+          ./build/tmr-fuzz-verifier tests/fixtures/basic.tslb 2000 > /tmp/fuzz.log
+          tail -1 /tmp/fuzz.log
+          git clone --depth 1 https://github.com/TM-Forge/TMG-Linux.git /tmp/TMG-Linux
+          TMR_VM_BIN="$PWD/build/tmr-vm" node /tmp/TMG-Linux/tests/tsl-conformance.cjs | tail -5
+
+      - name: Linux Wayland/Vulkan headless smoke test
+        run: |
+          export XDG_RUNTIME_DIR=/tmp/tmr-xdg
+          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless --socket=wayland-tmr --width=640 --height=480 --idle-time=0 >/tmp/weston.log 2>&1 &
+          WPID=$!
+          for i in $(seq 1 50); do [[ -S "$XDG_RUNTIME_DIR/wayland-tmr" ]] && break; sleep 0.2; done
+          WAYLAND_DISPLAY=wayland-tmr timeout 30 ./build/tmr-linux --pack tests/fixtures/smoke.tmpk --frames 2
+          kill $WPID 2>/dev/null || true
+          wait $WPID 2>/dev/null || true
+
+      - name: Build Windows runtime (cross-compile)
+        run: |
+          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz
+          mkdir -p /tmp/zig && tar -xf /tmp/zig.tar.xz -C /tmp/zig --strip-components=1
+          printf '#!/bin/sh\nexec /tmp/zig/zig cc -target x86_64-windows-gnu "$@"\n' > /tmp/zig-win-cc
+          chmod +x /tmp/zig-win-cc
+          CC=/tmp/zig-win-cc ./build.sh windows
+          ls -lh build/tmr-windows.exe
+          file build/tmr-windows.exe
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK, platform and build-tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" >/tmp/sdkmanager.log 2>&1
+          tail -5 /tmp/sdkmanager.log
+
+      - name: Build Android runtime libraries and template APK
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          NDK="$(ls -d "$SDK_ROOT"/ndk/* | sort -V | tail -1)"
+          AAPT2="$(ls "$SDK_ROOT"/build-tools/*/aapt2 | sort -V | tail -1)"
+          ANDROID_JAR="$(ls "$SDK_ROOT"/platforms/*/android.jar | sort -V | tail -1)"
+          echo "NDK=$NDK"
+          echo "AAPT2=$AAPT2"
+          echo "ANDROID_JAR=$ANDROID_JAR"
+          GLUE="$NDK/sources/android/native_app_glue"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CFLAGS="-std=c11 -D_GNU_SOURCE -O2 -fPIC -Icore -Igfx -Ithird_party -Iplatform -I$GLUE"
+          FILES="core/vm.c core/gc.c core/stdlib.c core/lz.c core/adpcm.c core/pack.c core/text.c core/runtime.c core/mixer.c gfx/vk.c platform/android_main.c $GLUE/android_native_app_glue.c"
+          mkdir -p android-libs/arm64-v8a android-libs/x86_64
+          "$TOOLCHAIN/aarch64-linux-android26-clang" $CFLAGS -shared -Wl,-z,max-page-size=16384 $FILES -landroid -llog -laaudio -lm -ldl -o android-libs/arm64-v8a/libtmr.so
+          "$TOOLCHAIN/x86_64-linux-android26-clang" $CFLAGS -shared -Wl,-z,max-page-size=16384 $FILES -landroid -llog -laaudio -lm -ldl -o android-libs/x86_64/libtmr.so
+          ls -lh android-libs/*/libtmr.so
+          "$AAPT2" link --manifest platform/android/AndroidManifest.xml -I "$ANDROID_JAR" -o build/tmr-android-base.apk --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 1.0.0
+          python3 - <<'PY'
+          import zipfile, os
+          base = 'build/tmr-android-base.apk'
+          out = 'build/tmr-android-template.apk'
+          with zipfile.ZipFile(base, 'r') as zin, zipfile.ZipFile(out, 'w') as zout:
+              for info in zin.infolist():
+                  zout.writestr(info, zin.read(info.filename))
+              for abi in ('arm64-v8a', 'x86_64'):
+                  data = open(f'android-libs/{abi}/libtmr.so', 'rb').read()
+                  zi = zipfile.ZipInfo(f'lib/{abi}/libtmr.so')
+                  zi.compress_type = zipfile.ZIP_STORED
+                  zi.external_attr = 0o100755 << 16
+                  zout.writestr(zi, data)
+          print('template apk', os.path.getsize(out))
+          PY
+          file build/tmr-android-template.apk
+          unzip -l build/tmr-android-template.apk
+
+      - name: Package release assets
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          cp build/tmr-linux release/tmr-linux
+          cp build/tmr-windows.exe release/tmr-windows.exe
+          cp build/tmr-android-template.apk release/tmr-android-template.apk
+          chmod +x release/tmr-linux
+          cd release
+          sha256sum tmr-linux > tmr-linux.sha256
+          sha256sum tmr-windows.exe > tmr-windows.exe.sha256
+          sha256sum tmr-android-template.apk > tmr-android-template.apk.sha256
+          python3 - <<'PY'
+          import hashlib, json, os
+          assets = {}
+          for name in ('tmr-linux', 'tmr-windows.exe', 'tmr-android-template.apk'):
+              h = hashlib.sha256(open(name, 'rb').read()).hexdigest()
+              assets[name] = {'sha256': h, 'size': os.path.getsize(name)}
+          manifest = {
+              'name': 'TMR',
+              'version': os.environ['VERSION'],
+              'format_ver': 1,
+              'api_ver': 1,
+              'license': 'GPL-3.0-or-later',
+              'assets': assets,
+          }
+          open('tmr-manifest.json', 'w').write(json.dumps(manifest, indent=2) + '\n')
+          PY
+          ls -lh
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tmr-${{ env.VERSION }}
+          path: release/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" release/* --title "TMR $VERSION" --notes "TMR native runtime $VERSION (GPL-3.0-or-later). Runtime binaries built on GitHub Actions: tmr-linux (Linux Wayland/Vulkan), tmr-windows.exe, tmr-android-template.apk."
+          fi

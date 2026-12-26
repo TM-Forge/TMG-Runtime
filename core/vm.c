@@ -541,7 +541,7 @@ static void engine_default_rect(Vm *vm, const Value *args, int argc) {
     double h = argc > 3 ? tmr_to_number(vm, args[3]) : 0;
     double rot = argc > 5 ? tmr_to_number(vm, args[5]) : 0;
     double scale = argc > 6 ? tmr_to_number(vm, args[6]) : 1;
-    double alpha = argc > 7 ? tmr_to_number(vm, args[7]) : 1;
+    double alpha = argc > 7 ? tmr_to_number(vm, args[7]) : -1; /* -1 = use color alpha */
     vm->engine.rect(vm->engine.ctx, x, y, w, h, color, rot, scale, alpha);
   }
 }
@@ -560,11 +560,10 @@ static Value engine_call(Vm *vm, uint32_t id, const Value *args, int argc) {
         double rot = argc > 3 ? tmr_to_number(vm, args[3]) : 0;
         double scale = argc > 4 ? tmr_to_number(vm, args[4]) : 1;
         double alpha = argc > 5 ? tmr_to_number(vm, args[5]) : 1;
-        int has_crop = argc >= 10;
-        double cx = has_crop && argc > 6 ? tmr_to_number(vm, args[6]) : 0;
-        double cy = has_crop && argc > 7 ? tmr_to_number(vm, args[7]) : 0;
-        double cex = has_crop && argc > 8 ? tmr_to_number(vm, args[8]) : 0;
-        double cey = has_crop && argc > 9 ? tmr_to_number(vm, args[9]) : 0;
+        double cx = argc > 6 ? tmr_to_number(vm, args[6]) : 0;
+        double cy = argc > 7 ? tmr_to_number(vm, args[7]) : 0;
+        double cex = argc > 8 ? tmr_to_number(vm, args[8]) : 0;
+        double cey = argc > 9 ? tmr_to_number(vm, args[9]) : 0;
         vm->engine.image(vm->engine.ctx, path, x, y, rot, scale, alpha, cx, cy, cex, cey);
       }
       return tmr_null();
