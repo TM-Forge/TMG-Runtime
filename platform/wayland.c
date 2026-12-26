@@ -11,6 +11,8 @@
 #include <unistd.h>
 #include <errno.h>
 #include <poll.h>
+#include <math.h>
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
@@ -26,9 +28,11 @@ struct TmrWayland {
   struct wl_compositor *compositor;
   struct wl_shm *shm;
   struct xdg_toplevel_icon_manager_v1 *icon_manager;
-  struct wl_buffer *icon_buffer;
-  void *icon_data;
-  size_t icon_data_size;
+#define TMR_MAX_ICON_BUFFERS 8
+  struct wl_buffer *icon_buffers[TMR_MAX_ICON_BUFFERS];
+  void *icon_data[TMR_MAX_ICON_BUFFERS];
+  size_t icon_data_size[TMR_MAX_ICON_BUFFERS];
+  int icon_buffer_count;
   struct wl_seat *seat;
   struct wl_keyboard *keyboard;
   struct wl_pointer *pointer;
@@ -589,8 +593,10 @@ void tmr_wayland_destroy(TmrWayland *w) {
   if (w->touch) wl_touch_destroy(w->touch);
   if (w->seat) wl_seat_destroy(w->seat);
   if (w->toplevel) xdg_toplevel_destroy(w->toplevel);
-  if (w->icon_buffer) wl_buffer_destroy(w->icon_buffer);
-  if (w->icon_data) munmap(w->icon_data, w->icon_data_size);
+  for (int i = 0; i < w->icon_buffer_count; i++) {
+    if (w->icon_buffers[i]) wl_buffer_destroy(w->icon_buffers[i]);
+    if (w->icon_data[i]) munmap(w->icon_data[i], w->icon_data_size[i]);
+  }
   if (w->icon_manager) xdg_toplevel_icon_manager_v1_destroy(w->icon_manager);
   if (w->xdg_surface) xdg_surface_destroy(w->xdg_surface);
   if (w->surface) wl_surface_destroy(w->surface);
@@ -650,48 +656,91 @@ int tmr_wayland_take_resize(TmrWayland *w, int *width, int *height) {
   return 1;
 }
 
-void tmr_wayland_set_icon(TmrWayland *w, const uint8_t *rgba, int width, int height) {
-  if (!w || !w->icon_manager || !w->shm || !w->toplevel || !rgba || width <= 0 || height <= 0) return;
-  if (w->icon_buffer) return;
-  int size = width < height ? width : height;
-  if (size > 512) size = 512;
+static struct wl_buffer *wayland_icon_buffer(TmrWayland *w, const uint8_t *rgba,
+                                              int width, int height, int size) {
+  if (w->icon_buffer_count >= TMR_MAX_ICON_BUFFERS) return NULL;
   size_t stride = (size_t)size * 4;
   size_t bytes = stride * (size_t)size;
   int fd = memfd_create("tmr-icon", MFD_CLOEXEC);
-  if (fd < 0) return;
-  if (ftruncate(fd, (off_t)bytes) < 0) { close(fd); return; }
+  if (fd < 0) return NULL;
+  if (ftruncate(fd, (off_t)bytes) < 0) { close(fd); return NULL; }
   void *data = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-  if (data == MAP_FAILED) { close(fd); return; }
-  int x0 = (width - size) / 2, y0 = (height - size) / 2;
+  if (data == MAP_FAILED) { close(fd); return NULL; }
+  double side = width < height ? width : height;
+  double sx0 = ((double)width - side) / 2.0, sy0 = ((double)height - side) / 2.0;
+  double scale = side / (double)size;
   uint8_t *dst = (uint8_t *)data;
-  for (int y = 0; y < size; y++) {
-    for (int x = 0; x < size; x++) {
-      const uint8_t *src = rgba + ((size_t)(y0 + y) * (size_t)width + (size_t)(x0 + x)) * 4;
-      uint8_t a = src[3];
-      uint8_t *d = dst + (size_t)y * stride + (size_t)x * 4;
-      /* ARGB8888 in little-endian memory is B,G,R,A; premultiply alpha. */
-      d[0] = (uint8_t)((src[2] * a + 127) / 255);
-      d[1] = (uint8_t)((src[1] * a + 127) / 255);
-      d[2] = (uint8_t)((src[0] * a + 127) / 255);
-      d[3] = a;
+  for (int dy = 0; dy < size; dy++) {
+    double y0 = sy0 + dy * scale, y1 = sy0 + (dy + 1) * scale;
+    int iy0 = (int)floor(y0), iy1 = (int)ceil(y1);
+    if (iy0 < 0) iy0 = 0;
+    if (iy1 > height) iy1 = height;
+    for (int dx = 0; dx < size; dx++) {
+      double x0 = sx0 + dx * scale, x1 = sx0 + (dx + 1) * scale;
+      int ix0 = (int)floor(x0), ix1 = (int)ceil(x1);
+      if (ix0 < 0) ix0 = 0;
+      if (ix1 > width) ix1 = width;
+      double sr = 0, sg = 0, sb = 0, sa = 0, weight = 0;
+      for (int sy = iy0; sy < iy1; sy++) {
+        double wy = fmin(y1, sy + 1.0) - fmax(y0, (double)sy);
+        if (wy <= 0) continue;
+        for (int sx = ix0; sx < ix1; sx++) {
+          double wx = fmin(x1, sx + 1.0) - fmax(x0, (double)sx);
+          if (wx <= 0) continue;
+          double wt = wx * wy;
+          const uint8_t *src = rgba + ((size_t)sy * (size_t)width + (size_t)sx) * 4;
+          double a = src[3] / 255.0;
+          sr += src[0] * a * wt;
+          sg += src[1] * a * wt;
+          sb += src[2] * a * wt;
+          sa += src[3] * wt;
+          weight += wt;
+        }
+      }
+      uint8_t *d = dst + (size_t)dy * stride + (size_t)dx * 4;
+      if (weight > 0) {
+        /* ARGB8888 little-endian memory is premultiplied B,G,R,A. */
+        d[0] = (uint8_t)(sb / weight + 0.5);
+        d[1] = (uint8_t)(sg / weight + 0.5);
+        d[2] = (uint8_t)(sr / weight + 0.5);
+        d[3] = (uint8_t)(sa / weight + 0.5);
+      } else {
+        memset(d, 0, 4);
+      }
     }
   }
   struct wl_shm_pool *pool = wl_shm_create_pool(w->shm, fd, (int32_t)bytes);
-  if (!pool) { munmap(data, bytes); close(fd); return; }
+  if (!pool) { munmap(data, bytes); close(fd); return NULL; }
   struct wl_buffer *buffer = wl_shm_pool_create_buffer(
       pool, 0, size, size, (int32_t)stride, WL_SHM_FORMAT_ARGB8888);
   wl_shm_pool_destroy(pool);
   close(fd);
-  if (!buffer) { munmap(data, bytes); return; }
+  if (!buffer) { munmap(data, bytes); return NULL; }
+  int slot = w->icon_buffer_count++;
+  w->icon_buffers[slot] = buffer;
+  w->icon_data[slot] = data;
+  w->icon_data_size[slot] = bytes;
+  return buffer;
+}
+
+void tmr_wayland_set_icon(TmrWayland *w, const uint8_t *rgba, int width, int height) {
+  static const int sizes[] = {16, 24, 32, 48, 64, 96, 128, 256};
+  if (!w || !w->icon_manager || !w->shm || !w->toplevel || !rgba || width <= 0 || height <= 0) return;
+  if (w->icon_buffer_count > 0) return;
   struct xdg_toplevel_icon_v1 *icon = xdg_toplevel_icon_manager_v1_create_icon(w->icon_manager);
-  xdg_toplevel_icon_v1_add_buffer(icon, buffer, 1);
-  xdg_toplevel_icon_manager_v1_set_icon(w->icon_manager, w->toplevel, icon);
+  int added = 0;
+  for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+    struct wl_buffer *buffer = wayland_icon_buffer(w, rgba, width, height, sizes[i]);
+    if (!buffer) continue;
+    xdg_toplevel_icon_v1_add_buffer(icon, buffer, 1);
+    added++;
+  }
+  if (added > 0) {
+    xdg_toplevel_icon_manager_v1_set_icon(w->icon_manager, w->toplevel, icon);
+    wl_surface_commit(w->surface);
+    wl_display_flush(w->display);
+  }
   xdg_toplevel_icon_v1_destroy(icon);
-  w->icon_buffer = buffer;
-  w->icon_data = data;
-  w->icon_data_size = bytes;
-  wl_surface_commit(w->surface);
-  wl_display_flush(w->display);
 }
 
 void tmr_wayland_set_fullscreen(TmrWayland *w, int fullscreen) {
