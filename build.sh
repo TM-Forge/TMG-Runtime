@@ -10,7 +10,7 @@ mkdir -p "$OUT"
 CORE_SOURCES=(
   "$ROOT/core/vm.c" "$ROOT/core/gc.c" "$ROOT/core/stdlib.c"
   "$ROOT/core/lz.c" "$ROOT/core/adpcm.c" "$ROOT/core/pack.c"
-  "$ROOT/core/text.c" "$ROOT/core/runtime.c" "$ROOT/core/mixer.c"
+  "$ROOT/core/text.c" "$ROOT/core/runtime.c" "$ROOT/core/mixer.c" "$ROOT/core/threads.c"
 )
 
 COMMON_CFLAGS="-std=c11 -D_GNU_SOURCE -O2 -Wall -Wextra -Wno-unused-function -I$ROOT/core -I$ROOT/gfx -I$ROOT/third_party -I$ROOT/platform ${TMR_EXTRA_CFLAGS:-}"

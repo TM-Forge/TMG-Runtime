@@ -20,14 +20,21 @@ static void platform_fullscreen_hook(void *ctx, int fullscreen) {
 
 static void platform_time_hook_placeholder(void) {}
 
+static void profile_hook(void *ctx, uint32_t func_idx, const char *name, int enter, double time_ms) {
+  (void)ctx;
+  if (!enter) fprintf(stderr, "profile: %s (#%u) %.3f ms\n", name ? name : "?", func_idx, time_ms);
+}
+
 int main(int argc, char **argv) {
   const char *pack_path = NULL;
   int max_frames = 0;
+  int profile = 0;
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--pack") == 0 && i + 1 < argc) pack_path = argv[++i];
     else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) max_frames = atoi(argv[++i]);
+    else if (strcmp(argv[i], "--profile") == 0) profile = 1;
     else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-      printf("Usage: tmr [--pack <game.tmpk>] [--frames N]\n");
+      printf("Usage: tmr [--pack <game.tmpk>] [--frames N] [--profile]\n");
       return 0;
     } else {
       fprintf(stderr, "Unknown argument: %s\n", argv[i]);
@@ -57,6 +64,7 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  if (profile) vm_set_profile_hook(app->vm, profile_hook, NULL);
   TmrWayland *wl = tmr_wayland_create(app->cfg_width, app->cfg_height, app->title,
                                       app->app_id[0] ? app->app_id : "tmg.game", err, sizeof(err));
   if (!wl) {

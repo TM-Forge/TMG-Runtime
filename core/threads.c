@@ -10,6 +10,10 @@
 #include <math.h>
 #include <pthread.h>
 #include <unistd.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include "vm.h"
 
 typedef struct ReplyNode {
@@ -391,8 +395,12 @@ static void ensure_pool(Vm *vm) {
   if (vm->threads) return;
   TmrThreadPool *pool = (TmrThreadPool *)calloc(1, sizeof(TmrThreadPool));
   if (!pool) abort();
+#ifdef _WIN32
+  int max_threads = 4;
+#else
   long cpus = sysconf(_SC_NPROCESSORS_ONLN);
   int max_threads = (int)(cpus > 0 ? cpus : 4);
+#endif
   if (max_threads < 2) max_threads = 2;
   if (max_threads > 9) max_threads = 9; /* ids 0..8 */
   pool->vm = vm;
@@ -626,8 +634,12 @@ void tmr_threads_free(Vm *vm) {
   }
   /* Give detached workers a brief moment to exit before the VM heap goes away;
    * isolated VMs only hold their own heap, but raw_image is owned by src VM. */
+#ifdef _WIN32
+  Sleep(2);
+#else
   struct timespec ts = {0, 2000000};
   nanosleep(&ts, NULL);
+#endif
   pthread_mutex_destroy(&pool->lock);
   pthread_cond_destroy(&pool->cond);
   free(pool->slots);
