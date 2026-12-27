@@ -60,9 +60,9 @@ build_windows_setup() {
 build_windows() {
   local winsdk_cflags=""
   if [[ -n "${TMR_WINDOWS_INCLUDE:-}" ]]; then winsdk_cflags="-I$TMR_WINDOWS_INCLUDE"; fi
-  $CC $COMMON_CFLAGS $winsdk_cflags "${CORE_SOURCES[@]}" \
+  $CC $COMMON_CFLAGS $winsdk_cflags -Wl,--subsystem,windows "${CORE_SOURCES[@]}" \
     "$ROOT/gfx/vk.c" "$ROOT/platform/win32.c" "$ROOT/platform/win32_main.c" \
-    -luser32 -lgdi32 -lole32 -loleaut32 -luuid -lm -o "$OUT/tmr-windows.exe"
+    -luser32 -lgdi32 -lole32 -loleaut32 -luuid -lshell32 -ladvapi32 -lm -o "$OUT/tmr-windows.exe"
   strip "$OUT/tmr-windows.exe" 2>/dev/null || true
   build_windows_setup
 }

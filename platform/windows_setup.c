@@ -36,6 +36,13 @@ static const unsigned char SETUP_MAGIC[8] = {'T', 'M', 'R', 'S', 'U', '0', '0', 
 #define SHORTCUT_DESKTOP 1
 #define SHORTCUT_STARTMENU 2
 
+#define MAX_SETUP_EXTRAS 8
+typedef struct {
+  wchar_t name[128];
+  unsigned __int64 offset;
+  unsigned __int64 size;
+} SetupExtra;
+
 typedef struct {
   unsigned __int64 payload_offset;
   unsigned __int64 payload_size;
@@ -47,6 +54,8 @@ typedef struct {
   wchar_t exe[256];
   wchar_t app_id[256];
   wchar_t version[64];
+  int extra_count;
+  SetupExtra extras[MAX_SETUP_EXTRAS];
 } SetupConfig;
 
 static unsigned __int64 rd64(const unsigned char *p) {
@@ -95,8 +104,19 @@ static int read_setup_footer(const wchar_t *self, SetupConfig *cfg, char **confi
   return 1;
 }
 
+static int safe_extra_name(const wchar_t *name) {
+  if (!name || !name[0]) return 0;
+  if (wcscmp(name, L".") == 0 || wcscmp(name, L"..") == 0) return 0;
+  for (const wchar_t *p = name; *p; p++) {
+    if (*p == L'\\' || *p == L'/' || *p == L':' || *p == L'*' || *p == L'?' || *p == L'"' || *p == L'<' || *p == L'>' || *p == L'|') return 0;
+  }
+  return wcsstr(name, L"..") == NULL;
+}
+
 static void parse_config(SetupConfig *cfg, char *text) {
   cfg->studio[0] = cfg->name[0] = cfg->title[0] = cfg->exe[0] = cfg->app_id[0] = cfg->version[0] = 0;
+  cfg->extra_count = 0;
+  for (int i = 0; i < MAX_SETUP_EXTRAS; i++) { cfg->extras[i].name[0] = 0; cfg->extras[i].offset = 0; cfg->extras[i].size = 0; }
   char *line = text;
   while (line && *line) {
     char *nl = strchr(line, '\n');
@@ -113,6 +133,25 @@ static void parse_config(SetupConfig *cfg, char *text) {
       else if (strcmp(k, "exeName") == 0) utf8_to_wide(v, cfg->exe, 256);
       else if (strcmp(k, "appId") == 0) utf8_to_wide(v, cfg->app_id, 256);
       else if (strcmp(k, "versionName") == 0) utf8_to_wide(v, cfg->version, 64);
+      else if (strcmp(k, "extraCount") == 0) {
+        int n = atoi(v);
+        if (n >= 0 && n <= MAX_SETUP_EXTRAS) cfg->extra_count = n;
+      } else if (strncmp(k, "extra", 5) == 0 && k[5] >= '0' && k[5] <= '9') {
+        char *endp = NULL;
+        long idx = strtol(k + 5, &endp, 10);
+        if (idx >= 0 && idx < MAX_SETUP_EXTRAS && endp) {
+          if (strcmp(endp, "Name") == 0) {
+            wchar_t temp[128];
+            utf8_to_wide(v, temp, 128);
+            if (safe_extra_name(temp)) wcscpy(cfg->extras[idx].name, temp);
+            else cfg->extras[idx].name[0] = 0;
+          } else if (strcmp(endp, "Offset") == 0) {
+            cfg->extras[idx].offset = _strtoui64(v, NULL, 10);
+          } else if (strcmp(endp, "Size") == 0) {
+            cfg->extras[idx].size = _strtoui64(v, NULL, 10);
+          }
+        }
+      }
     }
     line = nl ? nl + 1 : NULL;
   }
@@ -180,39 +219,70 @@ static void default_install_dir(const SetupConfig *cfg, wchar_t *out, size_t cap
 
 typedef void (*ProgressFn)(int percent, const wchar_t *message, void *ctx);
 
+typedef struct {
+  unsigned __int64 offset;
+  unsigned __int64 size;
+  wchar_t target[4096];
+} CopyJob;
+
 static int copy_payload(const wchar_t *self, const SetupConfig *cfg, const wchar_t *dest,
                         ProgressFn progress, void *ctx) {
   if (!ensure_dir(dest)) return 0;
-  wchar_t target[4096];
-  join_path(target, 4096, dest, cfg->exe);
+  CopyJob jobs[1 + MAX_SETUP_EXTRAS];
+  int count = 0;
+  unsigned __int64 total = 0;
+  join_path(jobs[count].target, 4096, dest, cfg->exe);
+  jobs[count].offset = cfg->payload_offset;
+  jobs[count].size = cfg->payload_size;
+  total += cfg->payload_size;
+  count++;
+  for (int i = 0; i < cfg->extra_count && i < MAX_SETUP_EXTRAS; i++) {
+    if (!safe_extra_name(cfg->extras[i].name) || cfg->extras[i].size == 0) continue;
+    join_path(jobs[count].target, 4096, dest, cfg->extras[i].name);
+    jobs[count].offset = cfg->extras[i].offset;
+    jobs[count].size = cfg->extras[i].size;
+    total += cfg->extras[i].size;
+    count++;
+  }
+  if (total == 0) total = 1;
   FILE *in = _wfopen(self, L"rb");
   if (!in) return 0;
-  if (_fseeki64(in, (__int64)cfg->payload_offset, SEEK_SET) != 0) { fclose(in); return 0; }
-  FILE *out = _wfopen(target, L"wb");
-  if (!out) { fclose(in); return 0; }
-  unsigned char buffer[65536];
-  unsigned __int64 remaining = cfg->payload_size;
-  unsigned __int64 total = cfg->payload_size ? cfg->payload_size : 1;
-  int ok = 1;
-  int last_percent = -1;
-  while (remaining > 0) {
-    size_t want = remaining > sizeof(buffer) ? sizeof(buffer) : (size_t)remaining;
-    size_t got = fread(buffer, 1, want, in);
-    if (got != want) { ok = 0; break; }
-    if (fwrite(buffer, 1, got, out) != got) { ok = 0; break; }
-    remaining -= got;
-    if (progress) {
-      int percent = (int)(((total - remaining) * 100) / total);
-      if (percent != last_percent) {
-        last_percent = percent;
-        progress(percent, L"Copying game files...", ctx);
-      }
+  if (_fseeki64(in, 0, SEEK_END) != 0) { fclose(in); return 0; }
+  __int64 file_size = _ftelli64(in);
+  for (int i = 0; i < count; i++) {
+    if ((__int64)jobs[i].offset < 0 || (__int64)(jobs[i].offset + jobs[i].size) > file_size || jobs[i].offset + jobs[i].size < jobs[i].offset) {
+      fclose(in); return 0;
     }
   }
-  if (ok && progress) progress(100, L"Finishing installation...", ctx);
-  fclose(out);
+  unsigned __int64 copied = 0;
+  int last_percent = -1;
+  int ok = 1;
+  for (int i = 0; i < count && ok; i++) {
+    FILE *out = _wfopen(jobs[i].target, L"wb");
+    if (!out) { ok = 0; break; }
+    if (_fseeki64(in, (__int64)jobs[i].offset, SEEK_SET) != 0) { fclose(out); ok = 0; break; }
+    unsigned char buffer[65536];
+    unsigned __int64 remaining = jobs[i].size;
+    while (remaining > 0) {
+      size_t want = remaining > sizeof(buffer) ? sizeof(buffer) : (size_t)remaining;
+      size_t got = fread(buffer, 1, want, in);
+      if (got != want) { ok = 0; break; }
+      if (fwrite(buffer, 1, got, out) != got) { ok = 0; break; }
+      remaining -= got;
+      copied += got;
+      if (progress) {
+        int percent = (int)((copied * 100) / total);
+        if (percent != last_percent) {
+          last_percent = percent;
+          progress(percent, L"Copying game files...", ctx);
+        }
+      }
+    }
+    fclose(out);
+    if (!ok) DeleteFileW(jobs[i].target);
+  }
   fclose(in);
-  if (!ok) DeleteFileW(target);
+  if (ok && progress) progress(100, L"Finishing installation...", ctx);
   return ok;
 }
 

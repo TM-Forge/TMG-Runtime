@@ -95,9 +95,54 @@ static PFN_vkDestroySemaphore vkDestroySemaphore;
 static void *vk_lib;
 static int vk_loaded;
 
+#ifdef _WIN32
+#include <wchar.h>
+static int win_file_exists(const wchar_t *path) {
+  DWORD attr = GetFileAttributesW(path);
+  return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static int win_system_vulkan_icd_present(void) {
+  if (GetEnvironmentVariableW(L"VK_DRIVER_FILES", NULL, 0) > 0 ||
+      GetEnvironmentVariableW(L"VK_ICD_FILENAMES", NULL, 0) > 0) return 1;
+  const HKEY roots[] = { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER };
+  int found = 0;
+  for (int i = 0; i < 2 && !found; i++) {
+    HKEY hk = NULL;
+    if (RegOpenKeyExW(roots[i], L"SOFTWARE\\Khronos\\Vulkan\\Drivers", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+      DWORD values = 0;
+      if (RegQueryInfoKeyW(hk, NULL, NULL, NULL, NULL, NULL, NULL, &values, NULL, NULL, NULL, NULL) == ERROR_SUCCESS && values > 0) found = 1;
+      RegCloseKey(hk);
+    }
+  }
+  return found;
+}
+
+static void win_prefer_bundled_swiftshader(void) {
+  static int checked = 0;
+  if (checked) return;
+  checked = 1;
+  wchar_t exe[MAX_PATH];
+  if (GetModuleFileNameW(NULL, exe, MAX_PATH) == 0) return;
+  wchar_t *slash = wcsrchr(exe, L'\\');
+  if (slash) *slash = 0;
+  wchar_t icd[MAX_PATH], dll[MAX_PATH];
+  _snwprintf(icd, MAX_PATH, L"%s\\vk_swiftshader_icd.json", exe);
+  icd[MAX_PATH - 1] = 0;
+  _snwprintf(dll, MAX_PATH, L"%s\\vk_swiftshader.dll", exe);
+  dll[MAX_PATH - 1] = 0;
+  if (!win_file_exists(icd) || !win_file_exists(dll)) return;
+  if (win_system_vulkan_icd_present()) return;
+  SetEnvironmentVariableW(L"VK_DRIVER_FILES", icd);
+  SetEnvironmentVariableW(L"VK_ICD_FILENAMES", icd);
+  SetCurrentDirectoryW(exe);
+}
+#endif
+
 static int load_vulkan_library(char *err, size_t errlen) {
   if (vk_loaded) return 1;
 #ifdef _WIN32
+  win_prefer_bundled_swiftshader();
   vk_lib = (void *)LoadLibraryA("vulkan-1.dll");
   if (!vk_lib) { snprintf(err, errlen, "Vulkan loader (vulkan-1.dll) not found"); return 0; }
   vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)(void (*)(void))GetProcAddress((HMODULE)vk_lib, "vkGetInstanceProcAddr");
