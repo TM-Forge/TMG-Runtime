@@ -14,7 +14,7 @@ Release assets (tag `vX.Y.Z`):
 |---|---|
 | `tmr-linux` | Linux executable — Wayland + Vulkan only (no X11/XWayland) |
 | `tmr-windows.exe` | Windows executable — Win32 + Vulkan |
-| `tmr-windows-setup.exe` | Windows game installer stub (TMG appends game exe + config + footer) |
+| `tmr-windows-setup.exe` | Windows game installer UI stub (modern installer with folder picker, shortcut options, progress and finish screen; TMG appends game exe + config + footer) |
 | `tmr-android-template.apk` | Android template with `arm64-v8a` and `x86_64` `libtmr.so` |
 | `*.sha256`, `tmr-manifest.json` | Checksums and format/API version pins |
 

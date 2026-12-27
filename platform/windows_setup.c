@@ -5,7 +5,8 @@
  * a 48-byte footer (magic TMRSU001 + offsets/sizes) to this stub. Running the
  * resulting <name>-setup.exe installs the game under
  * %USERPROFILE%\<Studio Name>\<name>, creates Desktop / Start Menu shortcuts
- * and optionally launches the game. Supports /S [/no-shortcuts] for CI tests.
+ * with selectable options, shows copy progress and optionally launches the
+ * game. Supports /S [/no-shortcuts] [/D=<dir>] for automated tests.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -21,6 +22,20 @@
 #define SETUP_FOOTER_SIZE 48
 static const unsigned char SETUP_MAGIC[8] = {'T', 'M', 'R', 'S', 'U', '0', '0', '1'};
 
+#define CLIENT_W 640
+#define CLIENT_H 460
+#define HEADER_H 128
+
+#define IDC_PATH_EDIT 1001
+#define IDC_BROWSE 1002
+#define IDC_DESKTOP 1003
+#define IDC_STARTMENU 1004
+#define IDC_LAUNCH 1005
+#define IDC_OPEN_FOLDER 1006
+
+#define SHORTCUT_DESKTOP 1
+#define SHORTCUT_STARTMENU 2
+
 typedef struct {
   unsigned __int64 payload_offset;
   unsigned __int64 payload_size;
@@ -31,6 +46,7 @@ typedef struct {
   wchar_t title[256];
   wchar_t exe[256];
   wchar_t app_id[256];
+  wchar_t version[64];
 } SetupConfig;
 
 static unsigned __int64 rd64(const unsigned char *p) {
@@ -40,8 +56,9 @@ static unsigned __int64 rd64(const unsigned char *p) {
 }
 
 static void utf8_to_wide(const char *in, wchar_t *out, int out_count) {
-  if (!in || out_count <= 0) return;
+  if (!out || out_count <= 0) return;
   out[0] = 0;
+  if (!in) return;
   MultiByteToWideChar(CP_UTF8, 0, in, -1, out, out_count);
 }
 
@@ -79,7 +96,7 @@ static int read_setup_footer(const wchar_t *self, SetupConfig *cfg, char **confi
 }
 
 static void parse_config(SetupConfig *cfg, char *text) {
-  cfg->studio[0] = cfg->name[0] = cfg->title[0] = cfg->exe[0] = cfg->app_id[0] = 0;
+  cfg->studio[0] = cfg->name[0] = cfg->title[0] = cfg->exe[0] = cfg->app_id[0] = cfg->version[0] = 0;
   char *line = text;
   while (line && *line) {
     char *nl = strchr(line, '\n');
@@ -95,11 +112,17 @@ static void parse_config(SetupConfig *cfg, char *text) {
       else if (strcmp(k, "title") == 0) utf8_to_wide(v, cfg->title, 256);
       else if (strcmp(k, "exeName") == 0) utf8_to_wide(v, cfg->exe, 256);
       else if (strcmp(k, "appId") == 0) utf8_to_wide(v, cfg->app_id, 256);
+      else if (strcmp(k, "versionName") == 0) utf8_to_wide(v, cfg->version, 64);
     }
     line = nl ? nl + 1 : NULL;
   }
   if (!cfg->studio[0]) wcscpy(cfg->studio, L"Time And Time Studio");
   if (!cfg->title[0]) wcscpy(cfg->title, cfg->name[0] ? cfg->name : L"Game");
+  if (!cfg->name[0]) wcscpy(cfg->name, cfg->title);
+  if (!cfg->exe[0]) {
+    _snwprintf(cfg->exe, 256, L"%ls.exe", cfg->name);
+    cfg->exe[255] = 0;
+  }
 }
 
 static void join_path(wchar_t *out, size_t cap, const wchar_t *a, const wchar_t *b) {
@@ -155,7 +178,10 @@ static void default_install_dir(const SetupConfig *cfg, wchar_t *out, size_t cap
   join_path(out, cap, root, cfg->name);
 }
 
-static int copy_payload(const wchar_t *self, const SetupConfig *cfg, const wchar_t *dest) {
+typedef void (*ProgressFn)(int percent, const wchar_t *message, void *ctx);
+
+static int copy_payload(const wchar_t *self, const SetupConfig *cfg, const wchar_t *dest,
+                        ProgressFn progress, void *ctx) {
   if (!ensure_dir(dest)) return 0;
   wchar_t target[4096];
   join_path(target, 4096, dest, cfg->exe);
@@ -166,14 +192,24 @@ static int copy_payload(const wchar_t *self, const SetupConfig *cfg, const wchar
   if (!out) { fclose(in); return 0; }
   unsigned char buffer[65536];
   unsigned __int64 remaining = cfg->payload_size;
+  unsigned __int64 total = cfg->payload_size ? cfg->payload_size : 1;
   int ok = 1;
+  int last_percent = -1;
   while (remaining > 0) {
     size_t want = remaining > sizeof(buffer) ? sizeof(buffer) : (size_t)remaining;
     size_t got = fread(buffer, 1, want, in);
     if (got != want) { ok = 0; break; }
     if (fwrite(buffer, 1, got, out) != got) { ok = 0; break; }
     remaining -= got;
+    if (progress) {
+      int percent = (int)(((total - remaining) * 100) / total);
+      if (percent != last_percent) {
+        last_percent = percent;
+        progress(percent, L"Copying game files...", ctx);
+      }
+    }
   }
+  if (ok && progress) progress(100, L"Finishing installation...", ctx);
   fclose(out);
   fclose(in);
   if (!ok) DeleteFileW(target);
@@ -212,13 +248,16 @@ static void safe_shortcut_name(const wchar_t *title, wchar_t *out, size_t cap) {
   if (!out[0]) _snwprintf(out, cap, L"Game");
 }
 
-static int create_shortcuts(const SetupConfig *cfg, const wchar_t *dest) {
+static int create_shortcuts(const SetupConfig *cfg, const wchar_t *dest, int mask) {
+  if (!mask) return 1;
   wchar_t target[4096], safe_title[512], link_name[512];
   join_path(target, 4096, dest, cfg->exe);
   safe_shortcut_name(cfg->title, safe_title, 512);
   _snwprintf(link_name, 512, L"%s.lnk", safe_title);
   const int folders[] = {CSIDL_DESKTOPDIRECTORY, CSIDL_PROGRAMS};
+  const int flags[] = {SHORTCUT_DESKTOP, SHORTCUT_STARTMENU};
   for (int i = 0; i < 2; i++) {
+    if (!(mask & flags[i])) continue;
     wchar_t folder[MAX_PATH];
     if (FAILED(SHGetFolderPathW(NULL, folders[i], NULL, SHGFP_TYPE_CURRENT, folder))) continue;
     if (!ensure_dir(folder)) continue;
@@ -229,10 +268,13 @@ static int create_shortcuts(const SetupConfig *cfg, const wchar_t *dest) {
   return 1;
 }
 
-static int install_game(const wchar_t *self, const SetupConfig *cfg, const wchar_t *dest, int shortcuts) {
+static int install_game(const wchar_t *self, const SetupConfig *cfg, const wchar_t *dest, int shortcut_mask,
+                        ProgressFn progress, void *ctx) {
+  if (progress) progress(0, L"Preparing install folder...", ctx);
   delete_tree(dest);
-  if (!copy_payload(self, cfg, dest)) return 0;
-  if (shortcuts) create_shortcuts(cfg, dest);
+  if (!copy_payload(self, cfg, dest, progress, ctx)) return 0;
+  if (progress) progress(100, L"Creating shortcuts...", ctx);
+  if (shortcut_mask) create_shortcuts(cfg, dest, shortcut_mask);
   return 1;
 }
 
@@ -242,83 +284,479 @@ static void launch_game(const SetupConfig *cfg, const wchar_t *dest) {
   ShellExecuteW(NULL, L"open", target, NULL, dest, SW_SHOWNORMAL);
 }
 
+static void open_folder(const wchar_t *dest) {
+  ShellExecuteW(NULL, L"open", L"explorer.exe", dest, NULL, SW_SHOWNORMAL);
+}
+
+/* ---------- UI ---------- */
+
 typedef struct {
   const wchar_t *self;
   const SetupConfig *cfg;
   wchar_t default_dest[2048];
-  HWND edit, install_btn, cancel_btn, launch_check, status;
-  int installed;
+  wchar_t installed_dest[2048];
+  HWND edit, browse_btn, desktop_check, start_check, launch_check, status_label;
+  HWND install_btn, cancel_btn, open_btn;
+  HBRUSH white_brush;
+  HBRUSH track_brush;
+  HFONT font_title, font_sub, font_section, font_body, font_button, font_done;
+  HICON header_icon;
+  int state; /* 0 ready, 1 installing, 2 done */
+  int progress;
+  wchar_t status_text[256];
+  int shortcut_mask;
+  int launched_checked;
 } SetupUi;
+
+enum { STATE_READY = 0, STATE_INSTALLING = 1, STATE_DONE = 2 };
+
+static RECT rect_xywh(int x, int y, int w, int h) {
+  RECT r; r.left = x; r.top = y; r.right = x + w; r.bottom = y + h; return r;
+}
+
+static void fill_rect(HDC dc, int x, int y, int w, int h, COLORREF color) {
+  RECT r = rect_xywh(x, y, w, h);
+  HBRUSH b = CreateSolidBrush(color);
+  FillRect(dc, &r, b);
+  DeleteObject(b);
+}
+
+static void draw_round_rect(HDC dc, int x, int y, int w, int h, int radius, COLORREF fill, COLORREF border) {
+  RECT r = rect_xywh(x, y, w, h);
+  HBRUSH b = CreateSolidBrush(fill);
+  HPEN pen = CreatePen(PS_SOLID, 1, border);
+  HGDIOBJ oldb = SelectObject(dc, b);
+  HGDIOBJ oldp = SelectObject(dc, pen);
+  RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
+  SelectObject(dc, oldb);
+  SelectObject(dc, oldp);
+  DeleteObject(b);
+  DeleteObject(pen);
+}
+
+static void draw_text_line(HDC dc, int x, int y, int w, int h, const wchar_t *text, HFONT font, COLORREF color, UINT flags) {
+  if (!text) return;
+  RECT r = rect_xywh(x, y, w, h);
+  HGDIOBJ oldf = SelectObject(dc, font);
+  int old_mode = SetBkMode(dc, TRANSPARENT);
+  COLORREF old_color = SetTextColor(dc, color);
+  DrawTextW(dc, text, -1, &r, flags);
+  SetTextColor(dc, old_color);
+  SetBkMode(dc, old_mode);
+  SelectObject(dc, oldf);
+}
+
+static HFONT make_font(int height, int weight) {
+  return CreateFontW(-height, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                     CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+}
+
+static int pick_folder(HWND owner, wchar_t *out, size_t cap) {
+  IFileDialog *dlg = NULL;
+  HRESULT hr = CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
+                                &IID_IFileOpenDialog, (void **)&dlg);
+  if (FAILED(hr) || !dlg) return 0;
+  DWORD options = 0;
+  dlg->lpVtbl->GetOptions(dlg, &options);
+  dlg->lpVtbl->SetOptions(dlg, options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+  int ok = 0;
+  hr = dlg->lpVtbl->Show(dlg, owner);
+  if (SUCCEEDED(hr)) {
+    IShellItem *item = NULL;
+    if (SUCCEEDED(dlg->lpVtbl->GetResult(dlg, &item)) && item) {
+      PWSTR path = NULL;
+      if (SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &path)) && path) {
+        wcsncpy(out, path, cap - 1);
+        out[cap - 1] = 0;
+        CoTaskMemFree(path);
+        ok = 1;
+      }
+      item->lpVtbl->Release(item);
+    }
+  }
+  dlg->lpVtbl->Release(dlg);
+  return ok;
+}
+
+static void set_window_text_safe(HWND hwnd, const wchar_t *text) {
+  if (hwnd) SetWindowTextW(hwnd, text ? text : L"");
+}
+
+static void apply_state_visibility(SetupUi *ui) {
+  int ready = ui->state == STATE_READY;
+  int installing = ui->state == STATE_INSTALLING;
+  int done = ui->state == STATE_DONE;
+  ShowWindow(ui->edit, ready ? SW_SHOW : SW_HIDE);
+  ShowWindow(ui->browse_btn, (ready && !installing) ? SW_SHOW : SW_HIDE);
+  ShowWindow(ui->desktop_check, ready ? SW_SHOW : SW_HIDE);
+  ShowWindow(ui->start_check, ready ? SW_SHOW : SW_HIDE);
+  ShowWindow(ui->launch_check, (ready || done) ? SW_SHOW : SW_HIDE);
+  ShowWindow(ui->cancel_btn, ready ? SW_SHOW : SW_HIDE);
+  ShowWindow(ui->install_btn, SW_SHOW);
+  ShowWindow(ui->open_btn, done ? SW_SHOW : SW_HIDE);
+  EnableWindow(ui->edit, ready ? TRUE : FALSE);
+  EnableWindow(ui->browse_btn, ready ? TRUE : FALSE);
+  EnableWindow(ui->desktop_check, ready ? TRUE : FALSE);
+  EnableWindow(ui->start_check, ready ? TRUE : FALSE);
+  EnableWindow(ui->launch_check, (ready || done) ? TRUE : FALSE);
+  EnableWindow(ui->open_btn, done ? TRUE : FALSE);
+  EnableWindow(ui->cancel_btn, ready ? TRUE : FALSE);
+  EnableWindow(ui->install_btn, installing ? FALSE : TRUE);
+  set_window_text_safe(ui->install_btn, done ? L"Finish" : L"Install");
+  if (done) {
+    MoveWindow(ui->launch_check, 32, 304, 560, 26, TRUE);
+  } else {
+    MoveWindow(ui->launch_check, 32, 292, 560, 26, TRUE);
+  }
+  InvalidateRect(GetParent(ui->install_btn), NULL, FALSE);
+}
+
+static void install_progress_cb(int percent, const wchar_t *message, void *ctx) {
+  SetupUi *ui = (SetupUi *)ctx;
+  if (percent < 0) percent = 0;
+  if (percent > 100) percent = 100;
+  ui->progress = percent;
+  if (message) {
+    wcsncpy(ui->status_text, message, 255);
+    ui->status_text[255] = 0;
+  }
+  MSG msg;
+  while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+    if (msg.message == WM_QUIT) continue;
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+  HWND parent = GetParent(ui->install_btn);
+  if (parent) {
+    InvalidateRect(parent, NULL, FALSE);
+    UpdateWindow(parent);
+  }
+  Sleep(4);
+}
+
+static int shortcuts_mask_from_ui(SetupUi *ui) {
+  int mask = 0;
+  if (SendMessageW(ui->desktop_check, BM_GETCHECK, 0, 0) == BST_CHECKED) mask |= SHORTCUT_DESKTOP;
+  if (SendMessageW(ui->start_check, BM_GETCHECK, 0, 0) == BST_CHECKED) mask |= SHORTCUT_STARTMENU;
+  return mask;
+}
+
+static LRESULT draw_owner_button(const DRAWITEMSTRUCT *dis) {
+  if (!dis || dis->CtlType != ODT_BUTTON) return 0;
+  int id = (int)dis->CtlID;
+  int primary = (id == IDOK);
+  int disabled = (dis->itemState & ODS_DISABLED) != 0;
+  int pressed = (dis->itemState & ODS_SELECTED) != 0;
+  int hover = (dis->itemState & ODS_HOTLIGHT) != 0;
+  HDC dc = dis->hDC;
+  RECT r = dis->rcItem;
+  COLORREF bg, fg, border;
+  if (primary) {
+    bg = disabled ? RGB(246, 190, 160) : (pressed ? RGB(226, 95, 16) : (hover ? RGB(255, 142, 72) : RGB(255, 117, 31)));
+    fg = RGB(255, 255, 255);
+    border = bg;
+  } else {
+    bg = disabled ? RGB(248, 249, 251) : (pressed ? RGB(233, 236, 241) : (hover ? RGB(246, 247, 249) : RGB(255, 255, 255)));
+    fg = disabled ? RGB(156, 163, 175) : RGB(31, 41, 55);
+    border = RGB(209, 213, 219);
+  }
+  fill_rect(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, RGB(255, 255, 255));
+  draw_round_rect(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, 12, bg, border);
+  wchar_t text[128] = {0};
+  GetWindowTextW(dis->hwndItem, text, 128);
+  HFONT font = NULL;
+  /* Buttons need a slightly bolder face; use a cached NULL-safe creation. */
+  font = make_font(15, FW_SEMIBOLD);
+  HGDIOBJ oldf = SelectObject(dc, font);
+  SetBkMode(dc, TRANSPARENT);
+  SetTextColor(dc, fg);
+  DrawTextW(dc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  SelectObject(dc, oldf);
+  DeleteObject(font);
+  if (dis->itemState & ODS_FOCUS) {
+    RECT fr = r;
+    InflateRect(&fr, -4, -4);
+    DrawFocusRect(dc, &fr);
+  }
+  return 1;
+}
+
+static void ui_begin_install(SetupUi *ui, HWND hwnd);
 
 static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   SetupUi *ui = (SetupUi *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-  if (msg == WM_CREATE) {
-    CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
-    ui = (SetupUi *)cs->lpCreateParams;
-    SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)ui);
-    HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-    wchar_t line[1024];
-    _snwprintf(line, 1024, L"Install %s to:", ui->cfg->title);
-    HWND label = CreateWindowExW(0, L"STATIC", line, WS_CHILD | WS_VISIBLE, 18, 16, 504, 22, hwnd, NULL, cs->hInstance, NULL);
-    (void)label;
-    ui->edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", ui->default_dest,
-                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                               18, 44, 504, 24, hwnd, (HMENU)101, cs->hInstance, NULL);
-    ui->launch_check = CreateWindowExW(0, L"BUTTON", L"Launch game after install",
-                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                     18, 82, 240, 22, hwnd, (HMENU)103, cs->hInstance, NULL);
-    SendMessageW(ui->launch_check, BM_SETCHECK, BST_CHECKED, 0);
-    ui->status = CreateWindowExW(0, L"STATIC", L"Ready to install.", WS_CHILD | WS_VISIBLE, 18, 116, 504, 22, hwnd, (HMENU)104, cs->hInstance, NULL);
-    ui->install_btn = CreateWindowExW(0, L"BUTTON", L"Install", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 360, 152, 78, 28, hwnd, (HMENU)IDOK, cs->hInstance, NULL);
-    ui->cancel_btn = CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 444, 152, 78, 28, hwnd, (HMENU)IDCANCEL, cs->hInstance, NULL);
-    HWND children[] = {label, ui->edit, ui->launch_check, ui->status, ui->install_btn, ui->cancel_btn};
-    for (int i = 0; i < 6; i++) SendMessageW(children[i], WM_SETFONT, (WPARAM)font, TRUE);
-    return 0;
-  }
-  if (!ui) return DefWindowProcW(hwnd, msg, wp, lp);
-  if (msg == WM_COMMAND) {
-    int id = LOWORD(wp);
-    if (id == IDOK && !ui->installed) {
-      wchar_t dest[2048];
-      GetWindowTextW(ui->edit, dest, 2048);
-      if (!dest[0]) {
-        MessageBoxW(hwnd, L"Choose an install folder.", L"Game Setup", MB_OK | MB_ICONWARNING);
+  switch (msg) {
+    case WM_CREATE: {
+      CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+      ui = (SetupUi *)cs->lpCreateParams;
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)ui);
+      HINSTANCE inst = cs->hInstance;
+      ui->white_brush = CreateSolidBrush(RGB(255, 255, 255));
+      ui->track_brush = CreateSolidBrush(RGB(229, 231, 235));
+      ui->font_title = make_font(27, FW_BOLD);
+      ui->font_sub = make_font(15, FW_NORMAL);
+      ui->font_section = make_font(12, FW_SEMIBOLD);
+      ui->font_body = make_font(15, FW_NORMAL);
+      ui->font_button = make_font(15, FW_SEMIBOLD);
+      ui->font_done = make_font(25, FW_BOLD);
+      ui->header_icon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, 64, 64, LR_DEFAULTCOLOR);
+
+      ui->edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", ui->default_dest,
+                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                 32, 168, 496, 32, hwnd, (HMENU)IDC_PATH_EDIT, inst, NULL);
+      ui->browse_btn = CreateWindowExW(0, L"BUTTON", L"Browse...",
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                       536, 168, 72, 32, hwnd, (HMENU)IDC_BROWSE, inst, NULL);
+      ui->desktop_check = CreateWindowExW(0, L"BUTTON", L"Create a Desktop shortcut",
+                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                                          32, 232, 560, 24, hwnd, (HMENU)IDC_DESKTOP, inst, NULL);
+      ui->start_check = CreateWindowExW(0, L"BUTTON", L"Create a Start Menu shortcut",
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                                        32, 260, 560, 24, hwnd, (HMENU)IDC_STARTMENU, inst, NULL);
+      ui->launch_check = CreateWindowExW(0, L"BUTTON", L"Launch game after installation",
+                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                                         32, 292, 560, 26, hwnd, (HMENU)IDC_LAUNCH, inst, NULL);
+      ui->open_btn = CreateWindowExW(0, L"BUTTON", L"Open Folder",
+                                     WS_CHILD | WS_TABSTOP | BS_OWNERDRAW,
+                                     336, 406, 116, 38, hwnd, (HMENU)IDC_OPEN_FOLDER, inst, NULL);
+      ui->install_btn = CreateWindowExW(0, L"BUTTON", L"Install",
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                        464, 406, 144, 38, hwnd, (HMENU)IDOK, inst, NULL);
+      ui->cancel_btn = CreateWindowExW(0, L"BUTTON", L"Cancel",
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                       348, 406, 104, 38, hwnd, (HMENU)IDCANCEL, inst, NULL);
+      SendMessageW(ui->edit, EM_SETLIMITTEXT, 2047, 0);
+      SendMessageW(ui->desktop_check, BM_SETCHECK, (ui->shortcut_mask & SHORTCUT_DESKTOP) ? BST_CHECKED : BST_UNCHECKED, 0);
+      SendMessageW(ui->start_check, BM_SETCHECK, (ui->shortcut_mask & SHORTCUT_STARTMENU) ? BST_CHECKED : BST_UNCHECKED, 0);
+      SendMessageW(ui->launch_check, BM_SETCHECK, BST_CHECKED, 0);
+      HFONT body = ui->font_body;
+      HWND controls[] = {ui->edit, ui->browse_btn, ui->desktop_check, ui->start_check, ui->launch_check, ui->open_btn, ui->install_btn, ui->cancel_btn};
+      for (int i = 0; i < 8; i++) SendMessageW(controls[i], WM_SETFONT, (WPARAM)body, TRUE);
+      /* Give the title text controls the proper font via owner draw/paint. */
+      ui->state = STATE_READY;
+      ui->progress = 0;
+      wcscpy(ui->status_text, L"Ready to install.");
+      apply_state_visibility(ui);
+      return 0;
+    }
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN: {
+      HDC dc = (HDC)wp;
+      SetTextColor(dc, RGB(17, 24, 39));
+      SetBkColor(dc, RGB(255, 255, 255));
+      return (LRESULT)ui->white_brush;
+    }
+    case WM_DRAWITEM:
+      return draw_owner_button((const DRAWITEMSTRUCT *)lp);
+    case WM_COMMAND: {
+      if (!ui) return 0;
+      int id = LOWORD(wp);
+      int code = HIWORD(wp);
+      if (id == IDC_BROWSE && code == BN_CLICKED) {
+        if (ui->state != STATE_READY) return 0;
+        wchar_t picked[2048];
+        if (pick_folder(hwnd, picked, 2048)) SetWindowTextW(ui->edit, picked);
         return 0;
       }
-      SetWindowTextW(ui->status, L"Installing…");
-      EnableWindow(ui->install_btn, FALSE);
-      UpdateWindow(hwnd);
-      if (install_game(ui->self, ui->cfg, dest, 1)) {
-        ui->installed = 1;
-        SetWindowTextW(ui->status, L"Installation complete.");
-        if (SendMessageW(ui->launch_check, BM_GETCHECK, 0, 0) == BST_CHECKED) launch_game(ui->cfg, dest);
-        wchar_t done[2300];
-        _snwprintf(done, 2300, L"Installed %s to:\n%s", ui->cfg->title, dest);
-        MessageBoxW(hwnd, done, L"Game Setup", MB_OK | MB_ICONINFORMATION);
-        DestroyWindow(hwnd);
-      } else {
-        SetWindowTextW(ui->status, L"Install failed.");
-        EnableWindow(ui->install_btn, TRUE);
-        MessageBoxW(hwnd, L"Could not install the game. Check the install folder and try again.", L"Game Setup", MB_OK | MB_ICONERROR);
+      if (id == IDC_OPEN_FOLDER && code == BN_CLICKED) {
+        if (ui->state == STATE_DONE) open_folder(ui->installed_dest);
+        return 0;
+      }
+      if (id == IDOK && code == BN_CLICKED) {
+        if (ui->state == STATE_READY) {
+          ui_begin_install(ui, hwnd);
+        } else if (ui->state == STATE_DONE) {
+          if (SendMessageW(ui->launch_check, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+            launch_game(ui->cfg, ui->installed_dest);
+          }
+          DestroyWindow(hwnd);
+        }
+        return 0;
+      }
+      if (id == IDCANCEL && code == BN_CLICKED) {
+        if (ui->state != STATE_INSTALLING) DestroyWindow(hwnd);
+        return 0;
       }
       return 0;
     }
-    if (id == IDCANCEL) { DestroyWindow(hwnd); return 0; }
-    return 0;
+    case WM_CLOSE:
+      if (ui && ui->state == STATE_INSTALLING) return 0;
+      DestroyWindow(hwnd);
+      return 0;
+    case WM_DESTROY:
+      if (ui) {
+        if (ui->header_icon) DestroyIcon(ui->header_icon);
+        if (ui->white_brush) DeleteObject(ui->white_brush);
+        if (ui->track_brush) DeleteObject(ui->track_brush);
+        if (ui->font_title) DeleteObject(ui->font_title);
+        if (ui->font_sub) DeleteObject(ui->font_sub);
+        if (ui->font_section) DeleteObject(ui->font_section);
+        if (ui->font_body) DeleteObject(ui->font_body);
+        if (ui->font_button) DeleteObject(ui->font_button);
+        if (ui->font_done) DeleteObject(ui->font_done);
+      }
+      PostQuitMessage(0);
+      return 0;
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC dc = BeginPaint(hwnd, &ps);
+      RECT cr;
+      GetClientRect(hwnd, &cr);
+      int W = cr.right - cr.left, H = cr.bottom - cr.top;
+      HDC mem = CreateCompatibleDC(dc);
+      HBITMAP bmp = CreateCompatibleBitmap(dc, W, H);
+      HGDIOBJ oldbmp = SelectObject(mem, bmp);
+      fill_rect(mem, 0, 0, W, H, RGB(255, 255, 255));
+      /* Header */
+      fill_rect(mem, 0, 0, W, HEADER_H, RGB(21, 23, 28));
+      fill_rect(mem, 0, HEADER_H - 4, W, 4, RGB(255, 117, 31));
+      if (ui) {
+        if (ui->header_icon) {
+          DrawIconEx(mem, 32, 30, ui->header_icon, 64, 64, 0, NULL, DI_NORMAL);
+        } else {
+          draw_round_rect(mem, 32, 30, 64, 64, 18, RGB(255, 117, 31), RGB(255, 117, 31));
+          wchar_t letter[2] = { ui->cfg->title[0] ? ui->cfg->title[0] : L'G', 0 };
+          draw_text_line(mem, 32, 30, 64, 64, letter, ui->font_done, RGB(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        draw_text_line(mem, 116, 24, 500, 42, ui->cfg->title, ui->font_title, RGB(255, 255, 255),
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        wchar_t sub[512];
+        if (ui->cfg->version[0]) _snwprintf(sub, 512, L"Version %ls  \x2022  %ls", ui->cfg->version, ui->cfg->studio);
+        else _snwprintf(sub, 512, L"%ls", ui->cfg->studio);
+        sub[511] = 0;
+        draw_text_line(mem, 118, 72, 490, 26, sub, ui->font_sub, RGB(183, 189, 203), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        const wchar_t *badge = L"GAME INSTALLER";
+        draw_text_line(mem, 440, 20, 168, 20, badge, ui->font_section, RGB(120, 128, 145), DT_RIGHT | DT_SINGLELINE);
+
+        if (ui->state == STATE_READY || ui->state == STATE_INSTALLING) {
+          draw_text_line(mem, 32, 144, 576, 18, L"INSTALL LOCATION", ui->font_section, RGB(107, 114, 128), DT_LEFT | DT_SINGLELINE);
+          draw_text_line(mem, 32, 216, 576, 18, L"OPTIONS", ui->font_section, RGB(107, 114, 128), DT_LEFT | DT_SINGLELINE);
+          /* Footer separator */
+          fill_rect(mem, 32, 388, 576, 1, RGB(229, 231, 235));
+          if (ui->state == STATE_READY) {
+            draw_text_line(mem, 32, 328, 576, 22,
+                           L"Installs for the current user. No administrator rights required.",
+                           ui->font_body, RGB(107, 114, 128), DT_LEFT | DT_SINGLELINE);
+          } else {
+            /* Progress track + fill */
+            draw_round_rect(mem, 32, 332, 576, 10, 8, RGB(229, 231, 235), RGB(229, 231, 235));
+            int pw = (576 * ui->progress) / 100;
+            if (pw > 0) {
+              if (pw < 10) pw = 10;
+              draw_round_rect(mem, 32, 332, pw, 10, 8, RGB(255, 117, 31), RGB(255, 117, 31));
+            }
+            wchar_t status[320];
+            _snwprintf(status, 320, L"%ls %d%%", ui->status_text, ui->progress);
+            status[319] = 0;
+            draw_text_line(mem, 32, 350, 576, 22, status, ui->font_body, RGB(55, 65, 81), DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+          }
+        } else if (ui->state == STATE_DONE) {
+          /* Success mark */
+          HBRUSH gb = CreateSolidBrush(RGB(22, 163, 74));
+          HPEN gp = CreatePen(PS_SOLID, 1, RGB(22, 163, 74));
+          HGDIOBJ ob = SelectObject(mem, gb), op = SelectObject(mem, gp);
+          Ellipse(mem, 32, 156, 76, 200);
+          SelectObject(mem, ob); SelectObject(mem, op);
+          DeleteObject(gb); DeleteObject(gp);
+          HPEN checkPen = CreatePen(PS_SOLID, 4, RGB(255, 255, 255));
+          HGDIOBJ oldp = SelectObject(mem, checkPen);
+          MoveToEx(mem, 43, 179, NULL); LineTo(mem, 52, 188); LineTo(mem, 66, 168);
+          SelectObject(mem, oldp); DeleteObject(checkPen);
+          draw_text_line(mem, 92, 154, 500, 36, L"Installation complete", ui->font_done, RGB(17, 24, 39), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+          wchar_t line[2300];
+          _snwprintf(line, 2300, L"%ls has been installed to:", ui->cfg->title);
+          line[2299] = 0;
+          draw_text_line(mem, 92, 194, 510, 24, line, ui->font_body, RGB(107, 114, 128), DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+          draw_text_line(mem, 32, 224, 576, 48, ui->installed_dest, ui->font_body, RGB(17, 24, 39), DT_LEFT | DT_WORDBREAK);
+          const wchar_t *note = NULL;
+          if (ui->shortcut_mask == (SHORTCUT_DESKTOP | SHORTCUT_STARTMENU)) note = L"Desktop and Start Menu shortcuts were created.";
+          else if (ui->shortcut_mask == SHORTCUT_DESKTOP) note = L"A Desktop shortcut was created.";
+          else if (ui->shortcut_mask == SHORTCUT_STARTMENU) note = L"A Start Menu shortcut was created.";
+          else note = L"No shortcuts were created.";
+          draw_text_line(mem, 32, 272, 576, 22, note, ui->font_body, RGB(107, 114, 128), DT_LEFT | DT_SINGLELINE);
+          fill_rect(mem, 32, 388, 576, 1, RGB(229, 231, 235));
+        }
+      }
+      BitBlt(dc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
+      SelectObject(mem, oldbmp);
+      DeleteObject(bmp);
+      DeleteDC(mem);
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    default:
+      break;
   }
-  if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
   return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void ui_begin_install(SetupUi *ui, HWND hwnd) {
+  wchar_t dest[2048];
+  GetWindowTextW(ui->edit, dest, 2048);
+  if (!dest[0]) {
+    MessageBoxW(hwnd, L"Choose an install folder.", L"Game Setup", MB_OK | MB_ICONWARNING);
+    return;
+  }
+  ui->shortcut_mask = shortcuts_mask_from_ui(ui);
+  ui->launched_checked = SendMessageW(ui->launch_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+  ui->state = STATE_INSTALLING;
+  ui->progress = 0;
+  wcscpy(ui->status_text, L"Preparing install folder...");
+  apply_state_visibility(ui);
+  SetFocus(ui->install_btn);
+  UpdateWindow(hwnd);
+  (void)ui->launched_checked;
+  int ok = install_game(ui->self, ui->cfg, dest, ui->shortcut_mask, install_progress_cb, ui);
+  if (!ok) {
+    ui->state = STATE_READY;
+    apply_state_visibility(ui);
+    MessageBoxW(hwnd, L"Could not install the game. Check the install folder and try again.", L"Game Setup", MB_OK | MB_ICONERROR);
+    return;
+  }
+  wcsncpy(ui->installed_dest, dest, 2047);
+  ui->installed_dest[2047] = 0;
+  ui->state = STATE_DONE;
+  ui->progress = 100;
+  SendMessageW(ui->launch_check, BM_SETCHECK, ui->launched_checked ? BST_CHECKED : BST_UNCHECKED, 0);
+  apply_state_visibility(ui);
+  InvalidateRect(hwnd, NULL, FALSE);
+  UpdateWindow(hwnd);
+  SetFocus(ui->install_btn);
+}
+
+static int parse_dir_arg(const wchar_t *arg, wchar_t *out, size_t cap) {
+  const wchar_t *p = arg;
+  if (_wcsnicmp(p, L"/D=", 3) == 0) p += 3;
+  else if (_wcsnicmp(p, L"--dir=", 6) == 0) p += 6;
+  else return 0;
+  if (*p == L'"') {
+    p++;
+    size_t i = 0;
+    while (*p && *p != L'"' && i + 1 < cap) out[i++] = *p++;
+    out[i] = 0;
+  } else {
+    wcsncpy(out, p, cap - 1);
+    out[cap - 1] = 0;
+  }
+  return out[0] != 0;
 }
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE prev, LPSTR cmdline, int show) {
   (void)prev; (void)cmdline; (void)show;
-  int silent = 0, shortcuts = 1;
+  SetProcessDPIAware();
+  int silent = 0, shortcuts = SHORTCUT_DESKTOP | SHORTCUT_STARTMENU;
+  wchar_t silent_dest[2048] = {0};
   int argc = 0;
   LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   if (argv) {
     for (int i = 1; i < argc; i++) {
       if (_wcsicmp(argv[i], L"/S") == 0 || _wcsicmp(argv[i], L"/silent") == 0 || _wcsicmp(argv[i], L"--silent") == 0) silent = 1;
       else if (_wcsicmp(argv[i], L"/no-shortcuts") == 0 || _wcsicmp(argv[i], L"--no-shortcuts") == 0) shortcuts = 0;
+      else if (parse_dir_arg(argv[i], silent_dest, 2048)) { /* /D=path */ }
     }
   }
   wchar_t self[4096];
@@ -336,8 +774,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE prev, LPSTR cmdline, int show) {
   CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   if (silent) {
     wchar_t dest[2048];
-    default_install_dir(&cfg, dest, 2048);
-    int ok = install_game(self, &cfg, dest, shortcuts);
+    if (silent_dest[0]) wcsncpy(dest, silent_dest, 2048);
+    else default_install_dir(&cfg, dest, 2048);
+    dest[2047] = 0;
+    int ok = install_game(self, &cfg, dest, shortcuts, NULL, NULL);
     if (argv) LocalFree(argv);
     CoUninitialize();
     return ok ? 0 : 1;
@@ -346,24 +786,41 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE prev, LPSTR cmdline, int show) {
   memset(&ui, 0, sizeof(ui));
   ui.self = self;
   ui.cfg = &cfg;
+  ui.shortcut_mask = shortcuts;
   default_install_dir(&cfg, ui.default_dest, 2048);
   WNDCLASSW wc;
   memset(&wc, 0, sizeof(wc));
   wc.lpfnWndProc = setup_wnd_proc;
   wc.hInstance = hInst;
   wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
-  wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-  wc.lpszClassName = L"TmrGameSetupWindow";
+  wc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
+  wc.lpszClassName = L"TmgGameSetupWindow";
+  wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
+  if (!wc.hIcon) wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
   RegisterClassW(&wc);
   wchar_t title[512];
-  _snwprintf(title, 512, L"%s Setup", cfg.title);
-  HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, title,
-                              WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                              CW_USEDEFAULT, CW_USEDEFAULT, 552, 226, NULL, NULL, hInst, &ui);
+  _snwprintf(title, 512, L"%ls Setup", cfg.title);
+  title[511] = 0;
+  RECT wr = rect_xywh(0, 0, CLIENT_W, CLIENT_H);
+  DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+  AdjustWindowRectEx(&wr, style, FALSE, WS_EX_APPWINDOW);
+  int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+  RECT work;
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  int wx = work.left + ((work.right - work.left) - ww) / 2;
+  int wy = work.top + ((work.bottom - work.top) - wh) / 2;
+  HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, title, style,
+                              wx, wy, ww, wh, NULL, NULL, hInst, &ui);
   if (!hwnd) { if (argv) LocalFree(argv); CoUninitialize(); return 3; }
+  ShowWindow(hwnd, SW_SHOWNORMAL);
+  UpdateWindow(hwnd);
+  SetForegroundWindow(hwnd);
   MSG msg;
   while (GetMessageW(&msg, NULL, 0, 0) > 0) {
-    if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) { DestroyWindow(msg.hwnd); continue; }
+    if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && ui.state != STATE_INSTALLING) {
+      DestroyWindow(hwnd);
+      continue;
+    }
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }
