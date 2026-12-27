@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 function usage() {
-  console.error('usage: build_bundle_setup.cjs --template FILE --out FILE --name NAME --title TITLE --version VER --app-id ID --launcher FILE [--desktop-file FILE] [--icon-file FILE] [--studio NAME]');
+  console.error('usage: build_bundle_setup.cjs --template FILE --out FILE --name NAME --title TITLE --version VER --app-id ID --launcher FILE [--desktop-file FILE] [--icon-file FILE] [--icon-rgba FILE] [--studio NAME]');
   process.exit(2);
 }
 
@@ -36,11 +36,19 @@ function embeddedPackInfo(template) {
   return { offset, size };
 }
 
-function buildBundleSetup({ template, name, title, version, appId, launcher, desktopFile, iconFile, studio }) {
+function buildBundleSetup({ template, name, title, version, appId, launcher, desktopFile, iconFile, iconRgba, iconWidth = 64, iconHeight = 64, studio }) {
   if (!template || !template.length) throw new Error('Bundle setup template is empty.');
   const pack = embeddedPackInfo(template);
   if (!pack.size) throw new Error('Bundle setup template has no embedded TMR setup UI pack.');
-  const configOffset = (template.length + 7) & ~7;
+  const rawIcon = Buffer.isBuffer(iconRgba) && iconRgba.length >= iconWidth * iconHeight * 4 ? iconRgba : null;
+  let configOffset = (template.length + 7) & ~7;
+  let iconOffset = 0;
+  let iconSize = 0;
+  if (rawIcon) {
+    iconOffset = configOffset;
+    iconSize = iconWidth * iconHeight * 4;
+    configOffset = (iconOffset + iconSize + 7) & ~7;
+  }
   const lines = [
     'mode=bundle',
     'studioName=' + sanitize(studio || 'Time And Time Studio'),
@@ -55,12 +63,19 @@ function buildBundleSetup({ template, name, title, version, appId, launcher, des
   if (iconFile) lines.push('iconFile=' + sanitize(iconFile));
   lines.push('setupPackOffset=' + pack.offset);
   lines.push('setupPackSize=' + pack.size);
+  if (rawIcon) {
+    lines.push('iconOffset=' + iconOffset);
+    lines.push('iconSize=' + iconSize);
+    lines.push('iconWidth=' + iconWidth);
+    lines.push('iconHeight=' + iconHeight);
+  }
   lines.push('extraCount=0');
   lines.push('');
   const config = Buffer.from(lines.join('\n'), 'utf8');
   const footerOffset = configOffset + config.length;
   const out = Buffer.alloc(footerOffset + 48);
   template.copy(out, 0);
+  if (rawIcon) rawIcon.copy(out, iconOffset, 0, iconSize);
   config.copy(out, configOffset);
   Buffer.from('TMRSU001', 'ascii').copy(out, footerOffset);
   out.writeBigUInt64LE(BigInt(configOffset), footerOffset + 8); // payload offset (unused for bundles)
@@ -83,6 +98,7 @@ if (require.main === module) {
     launcher: args.launcher,
     desktopFile: args['desktop-file'] || '',
     iconFile: args['icon-file'] || '',
+    iconRgba: args['icon-rgba'] ? fs.readFileSync(path.resolve(args['icon-rgba'])) : null,
     studio: args.studio || '',
   });
   fs.mkdirSync(path.dirname(path.resolve(args.out)), { recursive: true });
