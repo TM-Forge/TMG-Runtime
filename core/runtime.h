@@ -62,9 +62,12 @@ typedef struct TmrApp {
   double (*platform_time_ms)(void *ctx);
 
   double start_ms;
+  /* Installer/setup state attached by the setup runtime entry point. */
+  void *setup_user;
 } TmrApp;
 
 TmrApp *tmr_app_create(TmrPack *pack, char *err, size_t errlen);
+int tmr_app_add_image(TmrApp *app, const char *path, const uint8_t *rgba, int width, int height);
 void tmr_app_destroy(TmrApp *app);
 void tmr_app_key_event(TmrApp *app, const char *name, int down);
 void tmr_app_pointer_motion(TmrApp *app, double x, double y);

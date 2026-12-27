@@ -748,6 +748,75 @@ static Value engine_call(Vm *vm, uint32_t id, const Value *args, int argc) {
       bool overlap = ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
       return tmr_bool(overlap);
     }
+    case EI_SETUP_INFO: {
+      const char *key = argc > 0 ? arg_cstr(vm, args[0], buf, sizeof(buf)) : "";
+      const char *value = (vm->has_engine && vm->engine.setup_info)
+                              ? vm->engine.setup_info(vm->engine.ctx, key)
+                              : "";
+      return tmr_obj_value(tmr_new_string_value(vm, value ? value : ""));
+    }
+    case EI_SETUP_BROWSE_FOLDER: {
+      const char *current = argc > 0 ? arg_cstr(vm, args[0], buf, sizeof(buf)) : "";
+      const char *value = (vm->has_engine && vm->engine.setup_browse_folder)
+                              ? vm->engine.setup_browse_folder(vm->engine.ctx, current)
+                              : "";
+      return tmr_obj_value(tmr_new_string_value(vm, value ? value : ""));
+    }
+    case EI_SETUP_INSTALL_START: {
+      const char *dest = argc > 0 ? arg_cstr(vm, args[0], buf, sizeof(buf)) : "";
+      int desktop = argc > 1 && tmr_truthy(args[1]);
+      int menu = argc > 2 && tmr_truthy(args[2]);
+      int ok = (vm->has_engine && vm->engine.setup_install_start)
+                   ? vm->engine.setup_install_start(vm->engine.ctx, dest, desktop, menu)
+                   : 0;
+      return tmr_bool(ok != 0);
+    }
+    case EI_SETUP_INSTALL_STEP: {
+      TmrSetupStep step;
+      memset(&step, 0, sizeof(step));
+      step.percent = 0;
+      step.done = 1;
+      step.ok = 0;
+      if (vm->has_engine && vm->engine.setup_install_step) {
+        vm->engine.setup_install_step(vm->engine.ctx, &step);
+      } else {
+        snprintf(step.message, sizeof(step.message), "Installer is not available.");
+        snprintf(step.error, sizeof(step.error), "Installer is not available.");
+      }
+      ObjObject *o = tmr_new_object(vm);
+      vm_push_root(vm, tmr_obj_value(o));
+      tmr_object_set_cstr(vm, o, "percent", tmr_number(step.percent));
+      tmr_object_set_cstr(vm, o, "message", tmr_obj_value(tmr_new_string_value(vm, step.message)));
+      tmr_object_set_cstr(vm, o, "done", tmr_bool(step.done != 0));
+      tmr_object_set_cstr(vm, o, "ok", tmr_bool(step.ok != 0));
+      tmr_object_set_cstr(vm, o, "error", tmr_obj_value(tmr_new_string_value(vm, step.error)));
+      vm_pop_roots(vm, 1);
+      return tmr_obj_value(o);
+    }
+    case EI_SETUP_LAUNCH: {
+      const char *dest = argc > 0 ? arg_cstr(vm, args[0], buf, sizeof(buf)) : "";
+      if (vm->has_engine && vm->engine.setup_launch) vm->engine.setup_launch(vm->engine.ctx, dest);
+      return tmr_null();
+    }
+    case EI_SETUP_OPEN_FOLDER: {
+      const char *dest = argc > 0 ? arg_cstr(vm, args[0], buf, sizeof(buf)) : "";
+      if (vm->has_engine && vm->engine.setup_open_folder) vm->engine.setup_open_folder(vm->engine.ctx, dest);
+      return tmr_null();
+    }
+    case EI_SETUP_QUIT:
+      if (vm->has_engine && vm->engine.setup_quit) vm->engine.setup_quit(vm->engine.ctx);
+      return tmr_null();
+    case EI_SETUP_WINDOW: {
+      const char *action = argc > 0 ? arg_cstr(vm, args[0], buf, sizeof(buf)) : "";
+      if (vm->has_engine && vm->engine.setup_window) vm->engine.setup_window(vm->engine.ctx, action);
+      return tmr_null();
+    }
+    case EI_SETUP_TEXT_INPUT: {
+      const char *value = (vm->has_engine && vm->engine.setup_text_input)
+                              ? vm->engine.setup_text_input(vm->engine.ctx)
+                              : "";
+      return tmr_obj_value(tmr_new_string_value(vm, value ? value : ""));
+    }
     default:
       return tmr_null();
   }

@@ -18,6 +18,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      TMG_SRC: /tmp/TMG-Linux
     steps:
       - name: Checkout TMR
         uses: actions/checkout@v4
@@ -45,21 +47,25 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Build Linux runtime, VM and verifier fuzzer
+      - name: Fetch TMG TSL compiler and build setup pack
+        run: |
+          git clone --depth 1 https://github.com/TM-Forge/TMG-Linux.git /tmp/TMG-Linux
+          node setup/build_pack.cjs
+
+      - name: Build Linux runtime, setup installer, VM and verifier fuzzer
         run: |
           chmod +x build.sh
           ./build.sh linux
           ./build.sh vm
           ./build.sh fuzz
           ls -lh build/
-          file build/tmr-linux
+          file build/tmr-linux build/tmr-linux-setup
 
       - name: Verify VM, fuzz verifier and conformance against TMG compiler
         run: |
           ./build/tmr-fuzz-verifier tests/fixtures/basic.tslb 2000 > /tmp/fuzz.log
           tail -1 /tmp/fuzz.log
-          git clone --depth 1 https://github.com/TM-Forge/TMG-Linux.git /tmp/TMG-Linux
-          TMR_VM_BIN="$PWD/build/tmr-vm" node /tmp/TMG-Linux/tests/tsl-conformance.cjs | tail -5
+          TMR_VM_BIN="$PWD/build/tmr-vm" node "$TMG_SRC/tests/tsl-conformance.cjs" | tail -5
 
       - name: Linux Wayland/Vulkan headless smoke test
         run: |
@@ -72,7 +78,7 @@ jobs:
           kill $WPID 2>/dev/null || true
           wait $WPID 2>/dev/null || true
 
-      - name: Build Windows runtime (cross-compile)
+      - name: Build Windows runtime and setup installer (cross-compile)
         run: |
           curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz
           mkdir -p /tmp/zig && tar -xf /tmp/zig.tar.xz -C /tmp/zig --strip-components=1
@@ -136,19 +142,21 @@ jobs:
           set -euo pipefail
           mkdir -p release
           cp build/tmr-linux release/tmr-linux
+          cp build/tmr-linux-setup release/tmr-linux-setup
           cp build/tmr-windows.exe release/tmr-windows.exe
           cp build/tmr-windows-setup.exe release/tmr-windows-setup.exe
           cp build/tmr-android-template.apk release/tmr-android-template.apk
-          chmod +x release/tmr-linux
+          chmod +x release/tmr-linux release/tmr-linux-setup
           cd release
           sha256sum tmr-linux > tmr-linux.sha256
+          sha256sum tmr-linux-setup > tmr-linux-setup.sha256
           sha256sum tmr-windows.exe > tmr-windows.exe.sha256
           sha256sum tmr-windows-setup.exe > tmr-windows-setup.exe.sha256
           sha256sum tmr-android-template.apk > tmr-android-template.apk.sha256
           python3 - <<'PY'
           import hashlib, json, os
           assets = {}
-          for name in ('tmr-linux', 'tmr-windows.exe', 'tmr-windows-setup.exe', 'tmr-android-template.apk'):
+          for name in ('tmr-linux', 'tmr-linux-setup', 'tmr-windows.exe', 'tmr-windows-setup.exe', 'tmr-android-template.apk'):
               h = hashlib.sha256(open(name, 'rb').read()).hexdigest()
               assets[name] = {'sha256': h, 'size': os.path.getsize(name)}
           manifest = {
@@ -179,5 +187,5 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release/* --clobber
           else
-            gh release create "$TAG" release/* --title "TMR $VERSION" --notes "TMR native runtime $VERSION (GPL-3.0-or-later). Runtime binaries built on GitHub Actions: tmr-linux (Linux Wayland/Vulkan), tmr-windows.exe, tmr-windows-setup.exe, tmr-android-template.apk."
+            gh release create "$TAG" release/* --title "TMR $VERSION" --notes "TMR native runtime $VERSION (GPL-3.0-or-later). Runtime binaries built on GitHub Actions: tmr-linux (Linux Wayland/Vulkan), tmr-linux-setup (TME/TSL installer UI on TMR), tmr-windows.exe, tmr-windows-setup.exe (TME/TSL installer UI on TMR with TMA-style top bar), tmr-android-template.apk."
           fi

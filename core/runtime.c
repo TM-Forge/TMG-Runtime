@@ -352,6 +352,8 @@ TmrApp *tmr_app_create(TmrPack *pack, char *err, size_t errlen) {
   }
   app->vm->canvas_width = app->canvas_width;
   app->vm->canvas_height = app->canvas_height;
+  app->vm->mouse_x = 0;
+  app->vm->mouse_y = 0;
   setup_engine(app);
 
   /* PNG entries become runtime image assets. */
@@ -389,6 +391,19 @@ TmrApp *tmr_app_create(TmrPack *pack, char *err, size_t errlen) {
   }
   app->start_ms = now_ms_default();
   return app;
+}
+
+int tmr_app_add_image(TmrApp *app, const char *path, const uint8_t *rgba, int width, int height) {
+  if (!app || !path || !rgba || width <= 0 || height <= 0) return 0;
+  TmrImageAsset *images = (TmrImageAsset *)realloc(app->images, (size_t)(app->image_count + 1) * sizeof(TmrImageAsset));
+  if (!images) return 0;
+  app->images = images;
+  app->images[app->image_count].path = path;
+  app->images[app->image_count].width = (uint32_t)width;
+  app->images[app->image_count].height = (uint32_t)height;
+  app->images[app->image_count].rgba = rgba;
+  app->image_count++;
+  return 1;
 }
 
 void tmr_app_destroy(TmrApp *app) {
@@ -454,6 +469,10 @@ static double scale_y(TmrApp *app) {
 void tmr_app_pointer_motion(TmrApp *app, double x, double y) {
   app->mouse_x = x * scale_x(app);
   app->mouse_y = y * scale_y(app);
+  if (app->vm) {
+    app->vm->mouse_x = app->mouse_x;
+    app->vm->mouse_y = app->mouse_y;
+  }
 }
 
 void tmr_app_mouse_button(TmrApp *app, int button, int down) {

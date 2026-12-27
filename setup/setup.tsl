@@ -1,0 +1,443 @@
+# TMG / TME installer UI.
+# Drawn with TME primitives and run by the TMR setup runtime for exported games
+# and the TMS/TML/TMG application bundles on Windows and Linux.
+
+set infoTitle = "Game"
+set infoStudio = ""
+set infoVersion = ""
+set infoName = ""
+set platformName = "linux"
+set modeName = "game"
+set isWindows = false
+set state = 0
+set pathText = ""
+set pathFocused = false
+set optionDesktop = true
+set optionMenu = true
+set optionLaunch = true
+set progress = 0
+set statusMsg = ""
+set errorMsg = ""
+set doneNote = ""
+set doneDest = ""
+set canvasW = 720
+set canvasH = 520
+set prevMouse = false
+set prevEnter = false
+set prevEscape = false
+set hoverControl = 0 - 1
+set clickedControl = 0
+set initialized = false
+set maxed = false
+set hasIcon = false
+set badgeText = "GAME INSTALLER"
+set optionLaunchLabel = "Launch game after installation"
+set optionMenuLabel = "Create a Start Menu shortcut"
+
+function dropLastChar(s):
+  if s.length <= 0:
+    return s
+  set out = ""
+  set i = 0
+  while i < s.length - 1:
+    out = out + s[i]
+    i = i + 1
+  return out
+
+function fitText(value, maxW, size):
+  if textWidth(value, size) <= maxW:
+    return value
+  set out = value
+  while out.length > 3 and textWidth("..." + out, size) > maxW:
+    set trimmed = ""
+    set i = 1
+    while i < out.length:
+      trimmed = trimmed + out[i]
+      i = i + 1
+    out = trimmed
+  return "..." + out
+
+function textRight(value, rightX, y, size, color):
+  set w = textWidth(value, size)
+  text(value, rightX - w, y, size, color)
+
+function textCenter(value, x, y, w, h, size, color):
+  set tw = textWidth(value, size)
+  set tx = x + (w - tw) / 2
+  set ty = y + (h - size * 1.35) / 2
+  text(value, tx, ty, size, color)
+
+function drawButton(x, y, w, h, label, primary, disabled, hover):
+  set bg = "#333333"
+  set fg = "#d4d4d4"
+  set border = "#3c3c3c"
+  if primary:
+    bg = "#ff8c00"
+    fg = "#1e1e1e"
+    border = "#ff8c00"
+    if disabled:
+      bg = "#3a2d22"
+      fg = "#8a7665"
+      border = "#3a2d22"
+    else:
+      if hover:
+        bg = "#ffb03b"
+        border = "#ffb03b"
+  else:
+    if disabled:
+      bg = "#252526"
+      fg = "#6a6a6a"
+    else:
+      if hover:
+        bg = "#3d4045"
+        border = "#4a4d52"
+  if primary:
+    rect(x, y, w, h, bg)
+  else:
+    rect(x, y, w, h, border)
+    rect(x + 1, y + 1, w - 2, h - 2, bg)
+  textCenter(label, x, y, w, h, 14, fg)
+
+function drawCheckRow(x, y, label, checked, enabled):
+  rect(x, y, 18, 18, "#3c3c3c")
+  rect(x + 1, y + 1, 16, 16, "#252526")
+  if checked:
+    if enabled:
+      rect(x + 4, y + 4, 10, 10, "#ff8c00")
+    else:
+      rect(x + 4, y + 4, 10, 10, "#8a5a2b")
+  set fg = "#d4d4d4"
+  if not enabled:
+    fg = "#6a6a6a"
+  text(label, x + 28, y - 1, 14, fg)
+
+function drawTopBar(W):
+  rect(0, 0, W, 28, "#202124")
+  set left = (W - 102) / 2
+  set i = 0
+  while i < 3:
+    set bx = left + i * 34
+    set hover = hitbox(mouse.x, mouse.y, bx, 0, 34, 28)
+    set bg = "#202124"
+    if hover:
+      bg = "#3b3c3f"
+      if mouse.down(0):
+        bg = "#68696c"
+    rect(bx, 0, 34, 28, bg)
+    if i == 0:
+      image("_icons/minimize.png", bx, 0)
+    if i == 1:
+      if maxed:
+        image("_icons/restore.png", bx, 0)
+      else:
+        image("_icons/maximize.png", bx, 0)
+    if i == 2:
+      image("_icons/close.png", bx, 0)
+    i = i + 1
+
+function drawHeader(W):
+  rect(0, 28, W, 110, "#252526")
+  rect(0, 138, W, 2, "#ff8c00")
+  rect(26, 44, 68, 68, "#3c3c3c")
+  if hasIcon:
+    rect(27, 45, 66, 66, "#1e1e1e")
+    image("setup-icon.png", 28, 46)
+  else:
+    rect(28, 46, 64, 64, "#ff8c00")
+    set letter = "G"
+    if infoTitle.length > 0:
+      letter = infoTitle[0]
+    set lw = textWidth(letter, 34)
+    text(letter, 28 + (64 - lw) / 2, 46 + (64 - 34 * 1.35) / 2, 34, "#1e1e1e")
+  text(fitText(infoTitle, W - 112 - 190, 26), 112, 44, 26, "#d4d4d4")
+  set sub = infoStudio
+  if infoVersion.length > 0:
+    if infoStudio.length > 0:
+      sub = "Version " + infoVersion + "  |  " + infoStudio
+    else:
+      sub = "Version " + infoVersion
+  text(fitText(sub, W - 113 - 180, 14), 113, 82, 14, "#969696")
+  textRight(badgeText, W - 28, 48, 12, "#ff8c00")
+
+function drawReady(W, H):
+  text("INSTALL LOCATION", 28, 156, 12, "#969696")
+  set fieldW = W - 56 - 96
+  set border = "#3c3c3c"
+  if pathFocused:
+    border = "#ff8c00"
+  rect(28, 178, fieldW, 36, border)
+  rect(29, 179, fieldW - 2, 34, "#2d2d30")
+  set shown = fitText(pathText, fieldW - 24, 14)
+  if pathFocused:
+    shown = shown + "|"
+  text(shown, 40, 184, 14, "#d4d4d4")
+  set bx = W - 28 - 88
+  set bhover = hitbox(mouse.x, mouse.y, bx, 178, 88, 36)
+  drawButton(bx, 178, 88, 36, "Browse...", false, false, bhover)
+
+  text("OPTIONS", 28, 232, 12, "#969696")
+  drawCheckRow(28, 260, "Create a Desktop shortcut", optionDesktop, true)
+  drawCheckRow(28, 294, optionMenuLabel, optionMenu, true)
+  drawCheckRow(28, 328, optionLaunchLabel, optionLaunch, true)
+
+  if errorMsg.length > 0:
+    text(errorMsg, 28, 374, 13, "#f44747")
+  else:
+    text("Installs for the current user. No administrator rights required.", 28, 374, 13, "#969696")
+
+  rect(28, H - 68, W - 56, 1, "#3c3c3c")
+  set by = H - 54
+  set installX = W - 28 - 136
+  set cancelX = installX - 8 - 104
+  set ihover = hitbox(mouse.x, mouse.y, installX, by, 136, 36)
+  set chover = hitbox(mouse.x, mouse.y, cancelX, by, 104, 36)
+  drawButton(cancelX, by, 104, 36, "Cancel", false, false, chover)
+  drawButton(installX, by, 136, 36, "Install", true, false, ihover)
+
+function drawInstalling(W, H):
+  text("INSTALLING", 28, 156, 12, "#969696")
+  rect(28, 178, W - 56, 12, "#333333")
+  set fillW = (W - 56) * progress / 100
+  if fillW > 0:
+    if fillW < 8:
+      fillW = 8
+    rect(28, 178, fillW, 12, "#ff8c00")
+  text(statusMsg + "  " + progress + "%", 28, 204, 15, "#d4d4d4")
+  text("To: " + pathText, 28, 232, 13, "#969696")
+  rect(28, H - 68, W - 56, 1, "#3c3c3c")
+  set by = H - 54
+  set installX = W - 28 - 136
+  drawButton(installX, by, 136, 36, "Installing...", true, true, false)
+
+function drawDone(W, H):
+  rect(28, 160, 44, 44, "#22c55e")
+  rect(39, 176, 4, 16, "#ffffff", 0 - 45)
+  rect(51, 178, 4, 25, "#ffffff", 45)
+  text("Installation complete", 88, 156, 24, "#d4d4d4")
+  text(infoTitle + " has been installed to:", 88, 194, 14, "#969696")
+  text(fitText(doneDest, W - 56, 15), 28, 222, 15, "#d4d4d4")
+  text(fitText(doneNote, W - 56, 14), 28, 254, 14, "#969696")
+  drawCheckRow(28, 294, optionLaunchLabel, optionLaunch, true)
+
+  rect(28, H - 68, W - 56, 1, "#3c3c3c")
+  set by = H - 54
+  set finishX = W - 28 - 120
+  set openX = finishX - 8 - 136
+  set fhover = hitbox(mouse.x, mouse.y, finishX, by, 120, 36)
+  set ohover = hitbox(mouse.x, mouse.y, openX, by, 136, 36)
+  drawButton(openX, by, 136, 36, "Open Folder", false, false, ohover)
+  drawButton(finishX, by, 120, 36, "Finish", true, false, fhover)
+
+function update(W, H):
+  set left = (W - 102) / 2
+  set hoverControl = 0 - 1
+  if hitbox(mouse.x, mouse.y, left, 0, 34, 28):
+    hoverControl = 0
+  if hitbox(mouse.x, mouse.y, left + 34, 0, 34, 28):
+    hoverControl = 1
+  if hitbox(mouse.x, mouse.y, left + 68, 0, 34, 28):
+    hoverControl = 2
+
+  set down = mouse.down(0)
+  set click = down and not prevMouse
+  if click and hoverControl == 0:
+    setup.window("minimize")
+  if click and hoverControl == 1:
+    setup.window("maximize")
+  if click and hoverControl == 2:
+    setup.quit()
+  set enterDown = key("enter")
+  set escapeDown = key("escape")
+  set enterPressed = enterDown and not prevEnter
+  set escapePressed = escapeDown and not prevEscape
+
+  # Typed text / backspace / enter from the platform text input buffer.
+  set typed = setup.textInput()
+  if pathFocused and state == 0 and typed.length > 0:
+    set ti = 0
+    while ti < typed.length:
+      set ch = typed[ti]
+      if ch == "\r":
+        pathText = dropLastChar(pathText)
+      else:
+        if ch == "\n":
+          pathFocused = false
+        else:
+          if ch >= " ":
+            pathText = pathText + ch
+            errorMsg = ""
+      ti = ti + 1
+
+  if escapePressed:
+    if pathFocused:
+      pathFocused = false
+    else:
+      if state == 0 or state == 2:
+        setup.quit()
+
+  if state == 0:
+    if escapePressed == false and click and hoverControl < 0:
+      # ready screen controls
+      set fieldW = W - 56 - 96
+      set bx = W - 28 - 88
+      set clickedControl = 0
+      if hitbox(mouse.x, mouse.y, 28, 178, fieldW, 36):
+        pathFocused = true
+        clickedControl = 1
+      if hitbox(mouse.x, mouse.y, bx, 178, 88, 36):
+        pathFocused = false
+        set picked = setup.browseFolder(pathText)
+        if picked.length > 0:
+          pathText = picked
+          errorMsg = ""
+        clickedControl = 1
+      if hitbox(mouse.x, mouse.y, 28, 260, 420, 24):
+        optionDesktop = not optionDesktop
+        clickedControl = 0 - 1
+      if hitbox(mouse.x, mouse.y, 28, 294, 420, 24):
+        optionMenu = not optionMenu
+        clickedControl = 0 - 1
+      if hitbox(mouse.x, mouse.y, 28, 328, 420, 24):
+        optionLaunch = not optionLaunch
+        clickedControl = 0 - 1
+      set by = H - 54
+      set installX = W - 28 - 136
+      set cancelX = installX - 8 - 104
+      if hitbox(mouse.x, mouse.y, cancelX, by, 104, 36):
+        setup.quit()
+        clickedControl = 1
+      if hitbox(mouse.x, mouse.y, installX, by, 136, 36):
+        clickedControl = 1
+        if pathText.length == 0:
+          errorMsg = "Choose an install folder."
+        else:
+          errorMsg = ""
+          set started = setup.installStart(pathText, optionDesktop, optionMenu)
+          if started:
+            state = 1
+            progress = 0
+            statusMsg = "Preparing install folder..."
+            pathFocused = false
+          else:
+            errorMsg = setup.info("error")
+            if errorMsg.length == 0:
+              errorMsg = "Could not start the installation."
+      if clickedControl == 0:
+        pathFocused = false
+    if enterPressed and not pathFocused and state == 0:
+      if pathText.length > 0:
+        set started2 = setup.installStart(pathText, optionDesktop, optionMenu)
+        if started2:
+          state = 1
+          progress = 0
+          statusMsg = "Preparing install folder..."
+        else:
+          errorMsg = setup.info("error")
+  if state == 1:
+    set step = setup.installStep()
+    progress = step.percent
+    statusMsg = step.message
+    if step.done:
+      if step.ok:
+        state = 2
+        progress = 100
+        doneDest = pathText
+        if optionDesktop and optionMenu:
+          if isWindows:
+            doneNote = "Desktop and Start Menu shortcuts were created."
+          else:
+            doneNote = "Desktop and application menu shortcuts were created."
+        else:
+          if optionDesktop:
+            doneNote = "A Desktop shortcut was created."
+          else:
+            if optionMenu:
+              if isWindows:
+                doneNote = "A Start Menu shortcut was created."
+              else:
+                doneNote = "An application menu entry was created."
+            else:
+              doneNote = "No shortcuts were created."
+      else:
+        state = 0
+        errorMsg = step.error
+        if errorMsg.length == 0:
+          errorMsg = "Could not install. Check the install folder and try again."
+  if state == 2:
+    if enterPressed:
+      if optionLaunch:
+        setup.launch(doneDest)
+      setup.quit()
+    if click:
+      if hoverControl < 0:
+        set clickedControl = 0
+        if hitbox(mouse.x, mouse.y, 28, 294, 420, 24):
+          optionLaunch = not optionLaunch
+          clickedControl = 1
+        set by = H - 54
+        set finishX = W - 28 - 120
+        set openX = finishX - 8 - 136
+        if hitbox(mouse.x, mouse.y, openX, by, 136, 36):
+          setup.openFolder(doneDest)
+          clickedControl = 1
+        if hitbox(mouse.x, mouse.y, finishX, by, 120, 36):
+          clickedControl = 1
+          if optionLaunch:
+            setup.launch(doneDest)
+          setup.quit()
+
+  prevMouse = down
+  prevEnter = enterDown
+  prevEscape = escapeDown
+
+function draw():
+  set sz = getCanvasSize()
+  set W = sz.width
+  set H = sz.height
+  rect(0, 0, W, H, "#1e1e1e")
+  drawTopBar(W)
+  drawHeader(W)
+  if state == 0:
+    drawReady(W, H)
+  else:
+    if state == 1:
+      drawInstalling(W, H)
+    else:
+      drawDone(W, H)
+
+function initOnce():
+  if not initialized:
+    initialized = true
+    infoTitle = setup.info("title")
+    infoStudio = setup.info("studioName")
+    infoVersion = setup.info("versionName")
+    infoName = setup.info("name")
+    platformName = setup.info("platform")
+    modeName = setup.info("mode")
+    isWindows = platformName == "windows"
+    hasIcon = setup.info("hasIcon") == "1"
+    pathText = setup.info("defaultDir")
+    optionDesktop = setup.info("defaultDesktop") == "1"
+    optionMenu = setup.info("defaultMenu") == "1"
+    optionLaunch = true
+    if modeName == "bundle":
+      badgeText = "APP INSTALLER"
+      optionLaunchLabel = "Launch " + infoTitle + " after installation"
+    else:
+      badgeText = "GAME INSTALLER"
+      optionLaunchLabel = "Launch game after installation"
+    if isWindows:
+      optionMenuLabel = "Create a Start Menu shortcut"
+    else:
+      optionMenuLabel = "Add to application menu"
+
+function updateFrame(dt):
+  set sz = getCanvasSize()
+  set W = sz.width
+  set H = sz.height
+  initOnce()
+  maxed = setup.info("maximized") == "1"
+  update(W, H)
+
+setGame({ update: updateFrame, draw: draw })
+fps(60)

@@ -13,8 +13,9 @@ Release assets (tag `vX.Y.Z`):
 | Asset | Purpose |
 |---|---|
 | `tmr-linux` | Linux executable — Wayland + Vulkan only (no X11/XWayland) |
+| `tmr-linux-setup` | Linux installer runtime for games and TMS/TML/TMG bundles; renders the TME/TSL setup UI on TMR with a TMA-style custom top bar |
 | `tmr-windows.exe` | Windows executable — Win32 + Vulkan |
-| `tmr-windows-setup.exe` | Windows game installer UI stub (modern installer with folder picker, shortcut options, progress and finish screen; TMG appends game exe + config + footer) |
+| `tmr-windows-setup.exe` | Windows installer runtime (TMA-style custom top bar, TME/TSL installer UI rendered by TMR; embeds the setup UI pack) |
 | `tmr-android-template.apk` | Android template with `arm64-v8a` and `x86_64` `libtmr.so` |
 | `*.sha256`, `tmr-manifest.json` | Checksums and format/API version pins |
 
@@ -25,7 +26,8 @@ Release assets (tag `vX.Y.Z`):
 ```text
 core/      vm.c gc.c stdlib.c threads.c pack.c lz.c adpcm.c text.c runtime.c mixer.c
 gfx/       vk.c shaders.h (compiled SPIR-V) + shaders/*.glsl
-platform/  wayland.c win32.c android_main.c android/AndroidManifest.xml
+platform/  wayland.c win32.c linux_setup*.c win32_setup*.c linux_main.c win32_main.c android_main.c
+setup/     setup.tsl (TME/TSL installer UI), build_pack.cjs, setup.tmpk
 third_party/vulkan/  vendored Khronos Vulkan headers (Apache-2.0 OR MIT)
 tests/     vm_runner.c fuzz_verifier.c fixtures/
 ```
@@ -37,8 +39,11 @@ No cmake/make/gradle; `build.sh` calls the compiler directly.
 ```bash
 ./build.sh vm        # headless VM runner build/tmr-vm
 ./build.sh fuzz      # verifier/loader fuzzer build/tmr-fuzz-verifier
-./build.sh linux     # build/tmr-linux (needs wayland-client + xkbcommon + asound headers)
+./build.sh linux     # build/tmr-linux + build/tmr-linux-setup (Wayland/xkbcommon/ALSA headers)
 ./build.sh windows   # build/tmr-windows.exe + build/tmr-windows-setup.exe (zig cc)
+
+# Regenerate the embedded TME/TSL setup UI pack with TMG's TSL compiler:
+TMG_SRC=/path/to/TMG-Linux node setup/build_pack.cjs
 ```
 
 CI (`release.yml`) builds all release assets on `workflow_dispatch` or `v*` tags.

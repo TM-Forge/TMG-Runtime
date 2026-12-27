@@ -20,6 +20,7 @@
 #include "wayland.h"
 #include "xdg-shell-client-protocol.h"
 #include "xdg-toplevel-icon-client-protocol.h"
+#include "xdg-decoration-client-protocol.h"
 
 struct TmrWayland {
   TmrApp *app;
@@ -28,6 +29,8 @@ struct TmrWayland {
   struct wl_compositor *compositor;
   struct wl_shm *shm;
   struct xdg_toplevel_icon_manager_v1 *icon_manager;
+  struct zxdg_decoration_manager_v1 *decoration_manager;
+  struct zxdg_toplevel_decoration_v1 *toplevel_decoration;
 #define TMR_MAX_ICON_BUFFERS 8
   struct wl_buffer *icon_buffers[TMR_MAX_ICON_BUFFERS];
   void *icon_data[TMR_MAX_ICON_BUFFERS];
@@ -52,6 +55,15 @@ struct TmrWayland {
   int configured;
   int touch_map[4];
   int fullscreen;
+  int custom_frame;
+  int maximized;
+  uint32_t last_pointer_serial;
+  double pointer_x, pointer_y;
+  int suppressed_button_mask;
+  uint32_t last_top_click_time;
+  char text_buf[2048];
+  char text_out[2048];
+  size_t text_len;
 };
 
 static void wl_set_err(char *err, size_t errlen, const char *msg) {
@@ -263,6 +275,23 @@ static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t
       }
     }
   }
+  if (down && w->text_len + 16 < sizeof(w->text_buf)) {
+    xkb_keysym_t sym = w->xkb_state ? xkb_state_key_get_one_sym(w->xkb_state, key + 8) : XKB_KEY_NoSymbol;
+    if (sym == XKB_KEY_BackSpace) {
+      w->text_buf[w->text_len++] = '\r';
+    } else if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+      w->text_buf[w->text_len++] = '\n';
+    } else if (w->xkb_state) {
+      char utf8[16];
+      int n = xkb_state_key_get_utf8(w->xkb_state, key + 8, utf8, sizeof(utf8));
+      if (n > 0) {
+        for (int i = 0; i < n; i++) {
+          unsigned char c = (unsigned char)utf8[i];
+          if (c >= 0x20 && c != 0x7f) w->text_buf[w->text_len++] = (char)c;
+        }
+      }
+    }
+  }
 }
 
 static void kb_modifiers(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
@@ -289,7 +318,9 @@ static const struct wl_keyboard_listener keyboard_listener = {
 static void ptr_enter(void *data, struct wl_pointer *ptr, uint32_t serial, struct wl_surface *surface, wl_fixed_t sx, wl_fixed_t sy) {
   (void)ptr; (void)serial; (void)surface;
   TmrWayland *w = (TmrWayland *)data;
-  if (w->app) tmr_app_pointer_motion(w->app, wl_fixed_to_double(sx), wl_fixed_to_double(sy));
+  w->pointer_x = wl_fixed_to_double(sx);
+  w->pointer_y = wl_fixed_to_double(sy);
+  if (w->app) tmr_app_pointer_motion(w->app, w->pointer_x, w->pointer_y);
 }
 
 static void ptr_leave(void *data, struct wl_pointer *ptr, uint32_t serial, struct wl_surface *surface) {
@@ -298,25 +329,79 @@ static void ptr_leave(void *data, struct wl_pointer *ptr, uint32_t serial, struc
   if (w->app) {
     for (int i = 0; i < 3; i++) tmr_app_mouse_button(w->app, i, 0);
   }
+  w->suppressed_button_mask = 0;
 }
 
 static void ptr_motion(void *data, struct wl_pointer *ptr, uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
   (void)ptr; (void)time;
   TmrWayland *w = (TmrWayland *)data;
-  if (w->app) tmr_app_pointer_motion(w->app, wl_fixed_to_double(sx), wl_fixed_to_double(sy));
+  w->pointer_x = wl_fixed_to_double(sx);
+  w->pointer_y = wl_fixed_to_double(sy);
+  if (w->app) tmr_app_pointer_motion(w->app, w->pointer_x, w->pointer_y);
+}
+
+static int resize_edge_at(TmrWayland *w, double x, double y, int W, int H) {
+  if (w->maximized) return 0;
+  int left = x < 8, right = x >= W - 8;
+  int top = y < 8, bottom = H > 0 && y >= H - 8;
+  int clefts = x < 16, cright = x >= W - 16;
+  int ctop = y < 16, cbottom = H > 0 && y >= H - 16;
+  if (clefts && ctop) return XDG_TOPLEVEL_RESIZE_EDGE_TOP_LEFT;
+  if (cright && ctop) return XDG_TOPLEVEL_RESIZE_EDGE_TOP_RIGHT;
+  if (clefts && cbottom) return XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_LEFT;
+  if (cright && cbottom) return XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT;
+  if (left) return XDG_TOPLEVEL_RESIZE_EDGE_LEFT;
+  if (right) return XDG_TOPLEVEL_RESIZE_EDGE_RIGHT;
+  if (top) return XDG_TOPLEVEL_RESIZE_EDGE_TOP;
+  if (bottom) return XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM;
+  return 0;
 }
 
 static void ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
-  (void)ptr; (void)serial; (void)time;
+  (void)ptr;
   TmrWayland *w = (TmrWayland *)data;
   if (!w->app) return;
   int b = -1;
   if (button == 0x110) b = 0;
   else if (button == 0x111) b = 2;
   else if (button == 0x112) b = 1;
-  if (b >= 0) tmr_app_mouse_button(w->app, b, state == WL_POINTER_BUTTON_STATE_PRESSED);
+  if (b < 0) return;
+  int pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+  w->last_pointer_serial = serial;
+  if (pressed && b == 0 && w->custom_frame && w->toplevel) {
+    double x = w->pointer_x, y = w->pointer_y;
+    int W = w->logical_w > 0 ? w->logical_w : w->requested_w;
+    int H = w->logical_h > 0 ? w->logical_h : w->requested_h;
+    int top = 28;
+    int btn_left = (W - 102) / 2;
+    int in_buttons = y >= 0 && y < top && x >= btn_left && x < btn_left + 102;
+    if (!in_buttons) {
+      int edge = resize_edge_at(w, x, y, W, H);
+      if (edge) {
+        xdg_toplevel_resize(w->toplevel, w->seat, serial, edge);
+        w->suppressed_button_mask |= 1;
+        return;
+      }
+    }
+    if (y >= 0 && y < top && !in_buttons) {
+      if (w->last_top_click_time && time >= w->last_top_click_time && time - w->last_top_click_time < 400) {
+        w->last_top_click_time = 0;
+        if (w->maximized) xdg_toplevel_unset_maximized(w->toplevel);
+        else xdg_toplevel_set_maximized(w->toplevel);
+      } else {
+        w->last_top_click_time = time;
+        xdg_toplevel_move(w->toplevel, w->seat, serial);
+      }
+      w->suppressed_button_mask |= 1;
+      return;
+    }
+  }
+  if (!pressed && b == 0 && (w->suppressed_button_mask & 1)) {
+    w->suppressed_button_mask &= ~1;
+    return;
+  }
+  tmr_app_mouse_button(w->app, b, pressed);
 }
-
 static void ptr_axis(void *data, struct wl_pointer *ptr, uint32_t time, uint32_t axis, wl_fixed_t value) {
   (void)data; (void)ptr; (void)time; (void)axis; (void)value;
 }
@@ -427,6 +512,13 @@ static const struct xdg_toplevel_icon_manager_v1_listener icon_manager_listener 
   .done = icon_manager_done,
 };
 
+static void decoration_configure(void *data, struct zxdg_toplevel_decoration_v1 *dec, uint32_t mode) {
+  (void)data; (void)dec; (void)mode;
+}
+static const struct zxdg_toplevel_decoration_v1_listener decoration_listener = {
+  .configure = decoration_configure,
+};
+
 static void registry_global(void *data, struct wl_registry *registry, uint32_t name, const char *interface, uint32_t version) {
   TmrWayland *w = (TmrWayland *)data;
   if (strcmp(interface, wl_compositor_interface.name) == 0) {
@@ -437,6 +529,9 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
     w->icon_manager = (struct xdg_toplevel_icon_manager_v1 *)wl_registry_bind(
         registry, name, &xdg_toplevel_icon_manager_v1_interface, 1);
     xdg_toplevel_icon_manager_v1_add_listener(w->icon_manager, &icon_manager_listener, w);
+  } else if (strcmp(interface, zxdg_decoration_manager_v1_interface.name) == 0) {
+    w->decoration_manager = (struct zxdg_decoration_manager_v1 *)wl_registry_bind(
+        registry, name, &zxdg_decoration_manager_v1_interface, 1);
   } else if (strcmp(interface, xdg_wm_base_interface.name) == 0) {
     w->wm_base = (struct xdg_wm_base *)wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
   } else if (strcmp(interface, wl_seat_interface.name) == 0) {
@@ -478,8 +573,15 @@ static void xdg_surface_configure(void *data, struct xdg_surface *surface, uint3
 static const struct xdg_surface_listener xdg_surface_listener = { .configure = xdg_surface_configure };
 
 static void toplevel_configure(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height, struct wl_array *states) {
-  (void)toplevel; (void)states;
+  (void)toplevel;
   TmrWayland *w = (TmrWayland *)data;
+  w->maximized = 0;
+  if (states) {
+    uint32_t *s;
+    for (s = (uint32_t *)states->data; (char *)(s + 1) <= (char *)states->data + states->size; s++) {
+      if (*s == XDG_TOPLEVEL_STATE_MAXIMIZED) w->maximized = 1;
+    }
+  }
   if (width > 0 && height > 0) {
     w->pending_w = width;
     w->pending_h = height;
@@ -542,8 +644,14 @@ void tmr_wayland_surface_provider(TmrWayland *wl, TmrVkSurfaceProvider *out) {
 
 TmrWayland *tmr_wayland_create(int width, int height, const char *title,
                                const char *app_id, char *err, size_t errlen) {
+  return tmr_wayland_create_ex(width, height, title, app_id, 0, err, errlen);
+}
+
+TmrWayland *tmr_wayland_create_ex(int width, int height, const char *title,
+                                  const char *app_id, int custom_frame, char *err, size_t errlen) {
   TmrWayland *w = (TmrWayland *)calloc(1, sizeof(TmrWayland));
   if (!w) abort();
+  w->custom_frame = custom_frame ? 1 : 0;
   for (int i = 0; i < 4; i++) w->touch_map[i] = -1;
   w->requested_w = width > 0 ? width : 1280;
   w->requested_h = height > 0 ? height : 720;
@@ -577,6 +685,11 @@ TmrWayland *tmr_wayland_create(int width, int height, const char *title,
   xdg_toplevel_add_listener(w->toplevel, &toplevel_listener, w);
   xdg_toplevel_set_title(w->toplevel, title ? title : "TMR Game");
   xdg_toplevel_set_app_id(w->toplevel, app_id && *app_id ? app_id : "tmg.game");
+  if (w->custom_frame && w->decoration_manager) {
+    w->toplevel_decoration = zxdg_decoration_manager_v1_get_toplevel_decoration(w->decoration_manager, w->toplevel);
+    zxdg_toplevel_decoration_v1_add_listener(w->toplevel_decoration, &decoration_listener, w);
+    zxdg_toplevel_decoration_v1_set_mode(w->toplevel_decoration, ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+  }
   wl_surface_commit(w->surface);
   wl_display_roundtrip(w->display);
   /* Second roundtrip lets seat capabilities arrive. */
@@ -592,7 +705,9 @@ void tmr_wayland_destroy(TmrWayland *w) {
   if (w->keyboard) wl_keyboard_destroy(w->keyboard);
   if (w->touch) wl_touch_destroy(w->touch);
   if (w->seat) wl_seat_destroy(w->seat);
+  if (w->toplevel_decoration) zxdg_toplevel_decoration_v1_destroy(w->toplevel_decoration);
   if (w->toplevel) xdg_toplevel_destroy(w->toplevel);
+  if (w->decoration_manager) zxdg_decoration_manager_v1_destroy(w->decoration_manager);
   for (int i = 0; i < w->icon_buffer_count; i++) {
     if (w->icon_buffers[i]) wl_buffer_destroy(w->icon_buffers[i]);
     if (w->icon_data[i]) munmap(w->icon_data[i], w->icon_data_size[i]);
@@ -753,4 +868,39 @@ void tmr_wayland_set_fullscreen(TmrWayland *w, int fullscreen) {
   }
   w->fullscreen = fullscreen;
   wl_surface_commit(w->surface);
+}
+
+
+void tmr_wayland_set_title(TmrWayland *w, const char *title) {
+  if (!w || !w->toplevel) return;
+  xdg_toplevel_set_title(w->toplevel, title ? title : "TMR");
+}
+
+void tmr_wayland_window_action(TmrWayland *w, const char *action) {
+  if (!w || !w->toplevel || !action) return;
+  if (strcmp(action, "minimize") == 0) {
+    xdg_toplevel_set_minimized(w->toplevel);
+  } else if (strcmp(action, "maximize") == 0 || strcmp(action, "toggleMaximize") == 0) {
+    if (w->maximized) xdg_toplevel_unset_maximized(w->toplevel);
+    else xdg_toplevel_set_maximized(w->toplevel);
+  } else if (strcmp(action, "close") == 0) {
+    if (w->app) w->app->quit_requested = 1;
+  } else if (strcmp(action, "drag") == 0) {
+    if (w->seat && w->last_pointer_serial) {
+      xdg_toplevel_move(w->toplevel, w->seat, w->last_pointer_serial);
+    }
+  }
+}
+
+int tmr_wayland_is_maximized(TmrWayland *w) {
+  return w ? w->maximized : 0;
+}
+
+const char *tmr_wayland_take_text(TmrWayland *w) {
+  if (!w) return "";
+  w->text_buf[w->text_len] = 0;
+  snprintf(w->text_out, sizeof(w->text_out), "%s", w->text_buf);
+  w->text_len = 0;
+  w->text_buf[0] = 0;
+  return w->text_out;
 }

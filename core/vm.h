@@ -65,6 +65,14 @@ typedef struct {
   uint32_t flags;
 } TmrAssetRef;
 
+typedef struct TmrSetupStep {
+  int percent;
+  char message[256];
+  int done;
+  int ok;
+  char error[512];
+} TmrSetupStep;
+
 typedef struct TmrEngineOps {
   void *ctx;
   void (*rect)(void *ctx, double x, double y, double w, double h, const char *color,
@@ -90,6 +98,16 @@ typedef struct TmrEngineOps {
   double (*touch_y)(void *ctx, int id, bool *valid);
   bool (*preload)(void *ctx, const char *path);
   void (*unload)(void *ctx, const char *path);
+  /* Installer/setup mode callbacks (NULL for normal games). */
+  const char *(*setup_info)(void *ctx, const char *key);
+  const char *(*setup_browse_folder)(void *ctx, const char *current);
+  int (*setup_install_start)(void *ctx, const char *dest, int desktop, int menu);
+  void (*setup_install_step)(void *ctx, TmrSetupStep *out);
+  void (*setup_launch)(void *ctx, const char *dest);
+  void (*setup_open_folder)(void *ctx, const char *dest);
+  void (*setup_quit)(void *ctx);
+  void (*setup_window)(void *ctx, const char *action);
+  const char *(*setup_text_input)(void *ctx);
 } TmrEngineOps;
 
 struct Vm {

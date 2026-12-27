@@ -25,6 +25,11 @@ struct TmrWin32 {
   RECT saved_rect;
   DWORD saved_style;
   int width, height;
+  int custom_frame;
+  char text_buf[2048];
+  char text_out[2048];
+  size_t text_len;
+  wchar_t pending_high;
 };
 
 static const wchar_t *WINDOW_CLASS = L"TmrGameWindow";
@@ -117,6 +122,50 @@ static void emit_key(TmrWin32 *w, WPARAM vk, LPARAM lp, int down) {
   }
 }
 
+static void win32_text_append(TmrWin32 *w, const char *bytes, int count) {
+  if (!w || count <= 0) return;
+  if (w->text_len + (size_t)count + 1 >= sizeof(w->text_buf)) return;
+  memcpy(w->text_buf + w->text_len, bytes, (size_t)count);
+  w->text_len += (size_t)count;
+  w->text_buf[w->text_len] = 0;
+}
+
+static void win32_text_char(TmrWin32 *w, wchar_t ch) {
+  if (!w) return;
+  if (ch == L'\b') { win32_text_append(w, "\r", 1); w->pending_high = 0; return; }
+  if (ch == L'\r' || ch == L'\n') { win32_text_append(w, "\n", 1); w->pending_high = 0; return; }
+  if (ch < 0x20 || ch == 0x7f) { w->pending_high = 0; return; }
+  wchar_t pair[2];
+  int pair_count = 1;
+  if (ch >= 0xd800 && ch <= 0xdbff) { w->pending_high = ch; return; }
+  if (ch >= 0xdc00 && ch <= 0xdfff && w->pending_high) {
+    pair[0] = w->pending_high; pair[1] = ch; pair_count = 2;
+  } else {
+    pair[0] = ch;
+  }
+  w->pending_high = 0;
+  char utf8[8];
+  int n = WideCharToMultiByte(CP_UTF8, 0, pair, pair_count, utf8, sizeof(utf8), NULL, NULL);
+  if (n > 0) win32_text_append(w, utf8, n);
+}
+
+static int win32_hit_edge(TmrWin32 *w, int x, int y, int cw, int ch) {
+  if (!w || IsZoomed(w->hwnd)) return HTNOWHERE;
+  int left = x < 8, right = x >= cw - 8;
+  int top = y < 8, bottom = y >= ch - 8;
+  int clefts = x < 16, cright = x >= cw - 16;
+  int ctop = y < 16, cbottom = y >= ch - 16;
+  if (clefts && ctop) return HTTOPLEFT;
+  if (cright && ctop) return HTTOPRIGHT;
+  if (clefts && cbottom) return HTBOTTOMLEFT;
+  if (cright && cbottom) return HTBOTTOMRIGHT;
+  if (left) return HTLEFT;
+  if (right) return HTRIGHT;
+  if (top) return HTTOP;
+  if (bottom) return HTBOTTOM;
+  return HTNOWHERE;
+}
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   TmrWin32 *w = (TmrWin32 *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
   if (msg == WM_NCCREATE) {
@@ -126,6 +175,51 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
   }
   if (!w) return DefWindowProcW(hwnd, msg, wparam, lparam);
   switch (msg) {
+    case WM_NCCALCSIZE:
+      if (wparam && w->custom_frame) {
+        if (IsZoomed(hwnd)) {
+          HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+          MONITORINFO mi;
+          mi.cbSize = sizeof(mi);
+          if (GetMonitorInfoW(mon, &mi)) {
+            NCCALCSIZE_PARAMS *p = (NCCALCSIZE_PARAMS *)lparam;
+            p->rgrc[0] = mi.rcWork;
+            return 0;
+          }
+        }
+        return 0;
+      }
+      break;
+    case WM_NCHITTEST:
+      if (w->custom_frame) {
+        POINT pt;
+        pt.x = GET_X_LPARAM(lparam);
+        pt.y = GET_Y_LPARAM(lparam);
+        ScreenToClient(hwnd, &pt);
+        RECT cr;
+        GetClientRect(hwnd, &cr);
+        int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
+        int x = pt.x, y = pt.y;
+        int top = 28;
+        int btn_left = (cw - 102) / 2;
+        int in_buttons = y >= 0 && y < top && x >= btn_left && x < btn_left + 102;
+        if (!in_buttons) {
+          int edge = win32_hit_edge(w, x, y, cw, ch);
+          if (edge != HTNOWHERE) return edge;
+        }
+        if (y >= 0 && y < top) {
+          if (in_buttons) return HTCLIENT;
+          return HTCAPTION;
+        }
+        return HTCLIENT;
+      }
+      break;
+    case WM_CHAR:
+      if (w->custom_frame) {
+        win32_text_char(w, (wchar_t)wparam);
+        return 0;
+      }
+      break;
     case WM_CLOSE:
       w->quit_requested = 1;
       if (w->app) w->app->quit_requested = 1;
@@ -192,9 +286,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
 TmrWin32 *tmr_win32_create(int width, int height, const char *title,
                            const char *app_id, char *err, size_t errlen) {
+  return tmr_win32_create_ex(width, height, title, app_id, 0, err, errlen);
+}
+
+TmrWin32 *tmr_win32_create_ex(int width, int height, const char *title,
+                              const char *app_id, int custom_frame, char *err, size_t errlen) {
   (void)app_id;
   TmrWin32 *w = (TmrWin32 *)calloc(1, sizeof(TmrWin32));
   if (!w) abort();
+  w->custom_frame = custom_frame ? 1 : 0;
   w->hinstance = GetModuleHandleW(NULL);
   w->width = width > 0 ? width : 1280;
   w->height = height > 0 ? height : 720;
@@ -225,10 +325,18 @@ TmrWin32 *tmr_win32_create(int width, int height, const char *title,
     if (e != ERROR_CLASS_ALREADY_EXISTS) { w32_err(err, errlen, "failed to register Win32 window class"); free(w); return NULL; }
   }
   RECT rect = {0, 0, w->width, w->height};
-  AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
+  DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+  DWORD exstyle = 0;
+  if (!w->custom_frame) {
+    AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
+  } else {
+    rect.right = w->width;
+    rect.bottom = w->height;
+    exstyle = WS_EX_APPWINDOW;
+  }
   wchar_t wtitle[512];
   w32_utf8_to_wide(title ? title : "TMR Game", wtitle, 512);
-  w->hwnd = CreateWindowExW(0, WINDOW_CLASS, wtitle, WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+  w->hwnd = CreateWindowExW(exstyle, WINDOW_CLASS, wtitle, style,
                             CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top,
                             NULL, NULL, w->hinstance, w);
   if (!w->hwnd) { w32_err(err, errlen, "failed to create Win32 window"); free(w); return NULL; }
@@ -323,4 +431,43 @@ void tmr_win32_set_fullscreen(TmrWin32 *w, int fullscreen) {
     w->fullscreen = 0;
     if (w->app) tmr_app_fullscreen_changed(w->app, 0);
   }
+}
+
+
+void tmr_win32_set_title(TmrWin32 *w, const char *title) {
+  if (!w || !w->hwnd) return;
+  wchar_t wtitle[512];
+  w32_utf8_to_wide(title ? title : "TMR", wtitle, 512);
+  SetWindowTextW(w->hwnd, wtitle);
+}
+
+void tmr_win32_window_action(TmrWin32 *w, const char *action) {
+  if (!w || !w->hwnd || !action) return;
+  if (strcmp(action, "minimize") == 0) {
+    ShowWindow(w->hwnd, SW_MINIMIZE);
+  } else if (strcmp(action, "maximize") == 0 || strcmp(action, "toggleMaximize") == 0) {
+    ShowWindow(w->hwnd, IsZoomed(w->hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+  } else if (strcmp(action, "close") == 0) {
+    PostMessageW(w->hwnd, WM_CLOSE, 0, 0);
+  } else if (strcmp(action, "drag") == 0) {
+    ReleaseCapture();
+    SendMessageW(w->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+  }
+}
+
+int tmr_win32_is_maximized(TmrWin32 *w) {
+  return (w && w->hwnd && IsZoomed(w->hwnd)) ? 1 : 0;
+}
+
+const char *tmr_win32_take_text(TmrWin32 *w) {
+  if (!w) return "";
+  w->text_buf[w->text_len] = 0;
+  snprintf(w->text_out, sizeof(w->text_out), "%s", w->text_buf);
+  w->text_len = 0;
+  w->text_buf[0] = 0;
+  return w->text_out;
+}
+
+void *tmr_win32_hwnd(TmrWin32 *w) {
+  return (w && w->hwnd) ? (void *)w->hwnd : NULL;
 }
