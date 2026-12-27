@@ -164,7 +164,9 @@ enum {
   EI_MOUSE_DOWN = 20,
   EI_TOUCH_DOWN = 21,
   EI_TOUCH_X = 22,
-  EI_TOUCH_Y = 23
+  EI_TOUCH_Y = 23,
+  EI_HITBOX = 24,
+  EI_CHECKHIT = 25
 };
 
 enum {

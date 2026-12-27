@@ -722,6 +722,32 @@ static Value engine_call(Vm *vm, uint32_t id, const Value *args, int argc) {
       }
       return tmr_number(v);
     }
+    case EI_HITBOX: {
+      if (argc < 6) return tmr_bool(false);
+      double x = tmr_to_number(vm, args[0]);
+      double y = tmr_to_number(vm, args[1]);
+      double bx = tmr_to_number(vm, args[2]);
+      double by = tmr_to_number(vm, args[3]);
+      double bw = tmr_to_number(vm, args[4]);
+      double bh = tmr_to_number(vm, args[5]);
+      if (!(bw > 0) || !(bh > 0)) return tmr_bool(false);
+      bool inside = x >= bx && x < bx + bw && y >= by && y < by + bh;
+      return tmr_bool(inside);
+    }
+    case EI_CHECKHIT: {
+      if (argc < 8) return tmr_bool(false);
+      double ax = tmr_to_number(vm, args[0]);
+      double ay = tmr_to_number(vm, args[1]);
+      double aw = tmr_to_number(vm, args[2]);
+      double ah = tmr_to_number(vm, args[3]);
+      double bx = tmr_to_number(vm, args[4]);
+      double by = tmr_to_number(vm, args[5]);
+      double bw = tmr_to_number(vm, args[6]);
+      double bh = tmr_to_number(vm, args[7]);
+      if (!(aw > 0) || !(ah > 0) || !(bw > 0) || !(bh > 0)) return tmr_bool(false);
+      bool overlap = ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+      return tmr_bool(overlap);
+    }
     default:
       return tmr_null();
   }
