@@ -788,16 +788,27 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE prev, LPSTR cmdline, int show) {
   ui.cfg = &cfg;
   ui.shortcut_mask = shortcuts;
   default_install_dir(&cfg, ui.default_dest, 2048);
-  WNDCLASSW wc;
+  HICON icon_big = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                     GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+  HICON icon_small = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                       GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+  if (!icon_big) icon_big = LoadIconW(hInst, MAKEINTRESOURCEW(1));
+  if (!icon_small) icon_small = LoadIconW(hInst, MAKEINTRESOURCEW(1));
+  if (!icon_small) icon_small = icon_big;
+  if (!icon_big) icon_big = icon_small;
+  if (!icon_big) icon_big = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+  if (!icon_small) icon_small = icon_big;
+  WNDCLASSEXW wc;
   memset(&wc, 0, sizeof(wc));
+  wc.cbSize = sizeof(wc);
   wc.lpfnWndProc = setup_wnd_proc;
   wc.hInstance = hInst;
   wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
   wc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
   wc.lpszClassName = L"TmgGameSetupWindow";
-  wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
-  if (!wc.hIcon) wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
-  RegisterClassW(&wc);
+  wc.hIcon = icon_big;
+  wc.hIconSm = icon_small;
+  RegisterClassExW(&wc);
   wchar_t title[512];
   _snwprintf(title, 512, L"%ls Setup", cfg.title);
   title[511] = 0;
@@ -812,6 +823,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE prev, LPSTR cmdline, int show) {
   HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, title, style,
                               wx, wy, ww, wh, NULL, NULL, hInst, &ui);
   if (!hwnd) { if (argv) LocalFree(argv); CoUninitialize(); return 3; }
+  if (icon_big) SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon_big);
+  if (icon_small) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icon_small);
   ShowWindow(hwnd, SW_SHOWNORMAL);
   UpdateWindow(hwnd);
   SetForegroundWindow(hwnd);

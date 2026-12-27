@@ -209,8 +209,16 @@ TmrWin32 *tmr_win32_create(int width, int height, const char *title,
   wc.hInstance = w->hinstance;
   wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
   wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-  HICON app_icon = LoadIconW(w->hinstance, MAKEINTRESOURCEW(1));
-  if (app_icon) { wc.hIcon = app_icon; wc.hIconSm = app_icon; }
+  HICON app_icon_big = (HICON)LoadImageW(w->hinstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                         GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+  HICON app_icon_small = (HICON)LoadImageW(w->hinstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                           GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+  if (!app_icon_big) app_icon_big = LoadIconW(w->hinstance, MAKEINTRESOURCEW(1));
+  if (!app_icon_small) app_icon_small = LoadIconW(w->hinstance, MAKEINTRESOURCEW(1));
+  if (!app_icon_small) app_icon_small = app_icon_big;
+  if (!app_icon_big) app_icon_big = app_icon_small;
+  if (app_icon_big) wc.hIcon = app_icon_big;
+  if (app_icon_small) wc.hIconSm = app_icon_small;
   wc.lpszClassName = WINDOW_CLASS;
   if (!RegisterClassExW(&wc)) {
     DWORD e = GetLastError();
@@ -224,10 +232,8 @@ TmrWin32 *tmr_win32_create(int width, int height, const char *title,
                             CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top,
                             NULL, NULL, w->hinstance, w);
   if (!w->hwnd) { w32_err(err, errlen, "failed to create Win32 window"); free(w); return NULL; }
-  if (app_icon) {
-    SendMessageW(w->hwnd, WM_SETICON, ICON_BIG, (LPARAM)app_icon);
-    SendMessageW(w->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)app_icon);
-  }
+  if (app_icon_big) SendMessageW(w->hwnd, WM_SETICON, ICON_BIG, (LPARAM)app_icon_big);
+  if (app_icon_small) SendMessageW(w->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)app_icon_small);
   RegisterTouchWindow(w->hwnd, 0);
   ShowWindow(w->hwnd, SW_SHOW);
   UpdateWindow(w->hwnd);
