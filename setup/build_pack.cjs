@@ -70,11 +70,24 @@ function closeCov(px, py) {
   }
   return false;
 }
+function checkCov(px, py) {
+  const segs = [[11, 23.5, 19, 31.5], [19, 31.5, 33, 13]];
+  for (const [ax, ay, bx, by] of segs) {
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = ((px - ax) * dx + (py - ay) * dy) / len2;
+    if (t < 0 || t > 1) continue;
+    const dist = Math.abs((px - ax) * dy - (py - ay) * dx) / Math.sqrt(len2);
+    if (dist <= 2.25) return true;
+  }
+  return false;
+}
 const iconEntries = [
   { path: '_icons/minimize.png', type: tmpk.TYPE.PNG, width: W, height: H, data: makeIcon(W, H, { int: true, cov: minCov }), compressed: true },
   { path: '_icons/maximize.png', type: tmpk.TYPE.PNG, width: W, height: H, data: makeIcon(W, H, { int: true, cov: maxCov }), compressed: true },
   { path: '_icons/restore.png', type: tmpk.TYPE.PNG, width: W, height: H, data: makeIcon(W, H, { int: true, cov: restoreCov }), compressed: true },
   { path: '_icons/close.png', type: tmpk.TYPE.PNG, width: W, height: H, data: makeIcon(W, H, { int: false, cov: closeCov }), compressed: true },
+  { path: '_icons/check.png', type: tmpk.TYPE.PNG, width: 44, height: 44, data: makeIcon(44, 44, { int: false, cov: checkCov }), compressed: true },
 ];
 
 const config = [

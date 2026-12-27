@@ -211,8 +211,7 @@ function drawInstalling(W, H):
 
 function drawDone(W, H):
   rect(28, 160, 44, 44, "#22c55e")
-  rect(39, 176, 4, 16, "#ffffff", 0 - 45)
-  rect(51, 178, 4, 25, "#ffffff", 45)
+  image("_icons/check.png", 28, 160)
   text("Installation complete", 88, 156, 24, "#d4d4d4")
   text(infoTitle + " has been installed to:", 88, 194, 14, "#969696")
   text(fitText(doneDest, W - 56, 15), 28, 222, 15, "#d4d4d4")
