@@ -239,6 +239,7 @@ struct TmrVk {
   float *instance_mapped;
   int requested_width, requested_height;
   int own_width, own_height;
+  int resize_pending;
   VkTexture white;
   VkTexture *textures[MAX_TEXTURES];
   int texture_count;
@@ -503,6 +504,7 @@ static int create_swapchain(TmrVk *vk, char *err, size_t errlen) {
   vk->extent = extent;
   vk->own_width = (int)extent.width;
   vk->own_height = (int)extent.height;
+  vk->resize_pending = 0;
 
   uint32_t image_count = caps.minImageCount + 1;
   if (caps.maxImageCount > 0 && image_count > caps.maxImageCount) image_count = caps.maxImageCount;
@@ -929,9 +931,10 @@ void tmr_vk_destroy(TmrVk *vk) {
 }
 
 void tmr_vk_set_size(TmrVk *vk, int width, int height) {
-  if (!vk) return;
+  if (!vk || width <= 0 || height <= 0) return;
   vk->requested_width = width;
   vk->requested_height = height;
+  vk->resize_pending = (width != vk->own_width || height != vk->own_height);
 }
 int tmr_vk_width(TmrVk *vk) { return vk ? vk->own_width : 0; }
 int tmr_vk_height(TmrVk *vk) { return vk ? vk->own_height : 0; }
@@ -958,6 +961,11 @@ static VkTexture *get_texture(TmrVk *vk, const char *path, const TmrTextureResol
 
 int tmr_vk_render(TmrVk *vk, const TmrQuad *quads, int quad_count, const TmrTextureResolve *resolver, char *err, size_t errlen) {
   if (!vk || !vk->device) return -1;
+  if (vk->swapchain && vk->resize_pending) {
+    vkDeviceWaitIdle(vk->device);
+    destroy_swapchain(vk);
+    vk->resize_pending = 0;
+  }
   if (!vk->swapchain) {
     int c = create_swapchain(vk, err, errlen);
     if (c == 2) return 0;

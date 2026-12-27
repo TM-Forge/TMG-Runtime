@@ -70,17 +70,49 @@ function closeCov(px, py) {
   }
   return false;
 }
-function checkCov(px, py) {
-  const segs = [[11, 23.5, 19, 31.5], [19, 31.5, 33, 13]];
-  for (const [ax, ay, bx, by] of segs) {
-    const dx = bx - ax, dy = by - ay;
-    const len2 = dx * dx + dy * dy;
-    const t = ((px - ax) * dx + (py - ay) * dy) / len2;
-    if (t < 0 || t > 1) continue;
-    const dist = Math.abs((px - ax) * dy - (py - ay) * dx) / Math.sqrt(len2);
-    if (dist <= 2.25) return true;
+function strokePolygon(points, half) {
+  const normals = [], offsets = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const [ax, ay] = points[i], [bx, by] = points[i + 1];
+    const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy);
+    const nx = -dy / len, ny = dx / len;
+    normals.push([nx, ny]);
+    offsets.push([ax + nx * half, ay + ny * half, bx + nx * half, by + ny * half]);
+    offsets.push([ax - nx * half, ay - ny * half, bx - nx * half, by - ny * half]);
   }
-  return false;
+  const intersect = (a, b) => {
+    const [x1, y1, x2, y2] = a, [x3, y3, x4, y4] = b;
+    const da = x2 - x1, db = y2 - y1, dc = x4 - x3, dd = y4 - y3;
+    const den = da * dd - db * dc;
+    if (Math.abs(den) < 1e-9) return [x2, y2];
+    const t = ((x3 - x1) * dd - (y3 - y1) * dc) / den;
+    return [x1 + t * da, y1 + t * db];
+  };
+  const n0 = normals[0], n1 = normals[1];
+  const [p0, p1, p2] = points;
+  const plusJoin = intersect(
+    [p0[0] + n0[0] * half, p0[1] + n0[1] * half, p1[0] + n0[0] * half, p1[1] + n0[1] * half],
+    [p1[0] + n1[0] * half, p1[1] + n1[1] * half, p2[0] + n1[0] * half, p2[1] + n1[1] * half]);
+  const minusJoin = intersect(
+    [p0[0] - n0[0] * half, p0[1] - n0[1] * half, p1[0] - n0[0] * half, p1[1] - n0[1] * half],
+    [p1[0] - n1[0] * half, p1[1] - n1[1] * half, p2[0] - n1[0] * half, p2[1] - n1[1] * half]);
+  return [
+    [p0[0] + n0[0] * half, p0[1] + n0[1] * half],
+    plusJoin,
+    [p2[0] + n1[0] * half, p2[1] + n1[1] * half],
+    [p2[0] - n1[0] * half, p2[1] - n1[1] * half],
+    minusJoin,
+    [p0[0] - n0[0] * half, p0[1] - n0[1] * half],
+  ];
+}
+const checkPoly = strokePolygon([[11, 23.5], [19, 31.5], [33, 13]], 2.25);
+function checkCov(px, py) {
+  let inside = false;
+  for (let i = 0, j = checkPoly.length - 1; i < checkPoly.length; j = i++) {
+    const [xi, yi] = checkPoly[i], [xj, yj] = checkPoly[j];
+    if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) inside = !inside;
+  }
+  return inside;
 }
 const iconEntries = [
   { path: '_icons/minimize.png', type: tmpk.TYPE.PNG, width: W, height: H, data: makeIcon(W, H, { int: true, cov: minCov }), compressed: true },

@@ -30,7 +30,6 @@ set clickedControl = 0
 set initialized = false
 set maxed = false
 set hasIcon = false
-set badgeText = "GAME INSTALLER"
 set optionLaunchLabel = "Launch game after installation"
 set optionMenuLabel = "Create a Start Menu shortcut"
 
@@ -149,15 +148,14 @@ function drawHeader(W):
       letter = infoTitle[0]
     set lw = textWidth(letter, 34)
     text(letter, 28 + (64 - lw) / 2, 46 + (64 - 34 * 1.35) / 2, 34, "#1e1e1e")
-  text(fitText(infoTitle, W - 112 - 190, 26), 112, 44, 26, "#d4d4d4")
+  text(fitText(infoTitle, W - 112 - 28, 26), 112, 44, 26, "#d4d4d4")
   set sub = infoStudio
   if infoVersion.length > 0:
     if infoStudio.length > 0:
       sub = "Version " + infoVersion + "  |  " + infoStudio
     else:
       sub = "Version " + infoVersion
-  text(fitText(sub, W - 113 - 180, 14), 113, 82, 14, "#969696")
-  textRight(badgeText, W - 28, 48, 12, "#ff8c00")
+  text(fitText(sub, W - 113 - 28, 14), 113, 82, 14, "#969696")
 
 function drawReady(W, H):
   text("INSTALL LOCATION", 28, 156, 12, "#969696")
@@ -420,10 +418,8 @@ function initOnce():
     optionMenu = setup.info("defaultMenu") == "1"
     optionLaunch = true
     if modeName == "bundle":
-      badgeText = "APP INSTALLER"
       optionLaunchLabel = "Launch " + infoTitle + " after installation"
     else:
-      badgeText = "GAME INSTALLER"
       optionLaunchLabel = "Launch game after installation"
     if isWindows:
       optionMenuLabel = "Create a Start Menu shortcut"
