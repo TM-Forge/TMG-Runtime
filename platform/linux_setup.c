@@ -260,8 +260,8 @@ static void build_desktop_content(TmrSetup *s, const char *icon_name, char *out_
       } else if (strncmp(line, "Icon=", 5) == 0) {
         if (icon_name && *icon_name) snprintf(out_line, sizeof(out_line), "Icon=%s\n", icon_name);
         else snprintf(out_line, sizeof(out_line), "%s\n", line);
-      } else if (strncmp(line, "X-TMOS-Version=", 15) == 0) {
-        if (cfg->version[0]) snprintf(out_line, sizeof(out_line), "X-TMOS-Version=%s\n", cfg->version);
+      } else if (strncmp(line, "X-TMFORGE-Version=", 18) == 0) {
+        if (cfg->version[0]) snprintf(out_line, sizeof(out_line), "X-TMFORGE-Version=%s\n", cfg->version);
         else snprintf(out_line, sizeof(out_line), "%s\n", line);
       } else {
         snprintf(out_line, sizeof(out_line), "%s\n", line);
@@ -292,7 +292,7 @@ static void build_desktop_content(TmrSetup *s, const char *icon_name, char *out_
       snprintf(tmp, sizeof(tmp), "Icon=%s\n", icon_name);
       buf = append_line(buf, &len, &cap, tmp);
     }
-    snprintf(tmp, sizeof(tmp), "Terminal=false\nCategories=%s\nStartupNotify=true\nStartupWMClass=%s\nSingleMainWindow=true\nX-TMOS-Version=%s\n",
+    snprintf(tmp, sizeof(tmp), "Terminal=false\nCategories=%s\nStartupNotify=true\nStartupWMClass=%s\nSingleMainWindow=true\nX-TMFORGE-Version=%s\n",
              cfg->categories[0] ? cfg->categories : (strcmp(cfg->mode, "bundle") == 0 ? "Utility;" : "Game;"),
              cfg->app_id, cfg->version);
     buf = append_line(buf, &len, &cap, tmp);
