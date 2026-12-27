@@ -591,7 +591,7 @@ TmrVk *tmr_vk_create(const TmrVkSurfaceProvider *provider, int width, int height
   app.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
   app.pEngineName = "TMR";
   app.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-  app.apiVersion = VK_API_VERSION_1_0;
+  app.apiVersion = VK_API_VERSION_1_1;
   VkInstanceCreateInfo ici;
   memset(&ici, 0, sizeof(ici));
   ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -1024,9 +1024,12 @@ int tmr_vk_render(TmrVk *vk, const TmrQuad *quads, int quad_count, const TmrText
 
   if (written > 0) {
     VkViewport vp;
-    vp.x = 0.0f; vp.y = 0.0f;
+    vp.x = 0.0f;
+    /* Vulkan NDC has +Y down while TEMF uses top-left coordinates; a
+     * negative-height viewport flips Y so rects/images/text render upright. */
+    vp.y = (float)vk->extent.height;
     vp.width = (float)vk->extent.width;
-    vp.height = (float)vk->extent.height;
+    vp.height = -(float)vk->extent.height;
     vp.minDepth = 0.0f; vp.maxDepth = 1.0f;
     vkCmdSetViewport(vk->command_buffer, 0, 1, &vp);
     VkRect2D scissor;
