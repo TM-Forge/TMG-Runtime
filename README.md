@@ -16,7 +16,7 @@ Release assets (tag `vX.Y.Z`):
 | `tmr-linux-setup` | Linux installer runtime for games and TMS/TML/TMG bundles; renders the TME/TSL setup UI on TMR with a TMA-style custom top bar |
 | `tmr-windows.exe` | Windows executable — Win32 + Vulkan |
 | `tmr-windows-setup.exe` | Windows installer runtime (TMA-style custom top bar, TME/TSL installer UI rendered by TMR; embeds the setup UI pack) |
-| `tmr-android-template.apk` | Android template with `arm64-v8a` and `x86_64` `libtmr.so` |
+| `tmr-android-template.apk` | Android template with `arm64-v8a` and `x86_64` `libtmr.so`; contains no default launcher icons (export injects the project's icon) |
 | `*.sha256`, `tmr-manifest.json` | Checksums and format/API version pins |
 
 `TMG-Linux/RUNTIME_VERSION` pins the release fetched by `scripts/fetch_tmr.sh`.
@@ -105,9 +105,14 @@ export appends the pack and footer to `tmr-windows.exe`.
 Template APK uses `android.app.NativeActivity` (`android:hasCode="false"`) with
 `assets/game.tmpk` and `lib/<abi>/libtmr.so`. `tmr-android-template.apk`
 contains `arm64-v8a` and `x86_64` libraries linked with
-`-Wl,-z,max-page-size=16384`. TMG's JS export patches the binary AXML manifest
-(package, versionCode, versionName, label, orientation), aligns `.so` entries
-to 16 KB, and signs the APK with APK Signature Scheme v2 using `node:crypto`.
+`-Wl,-z,max-page-size=16384`. The template has no default launcher icon
+artwork: its resource table references `@mipmap/ic_launcher`, but the mipmap
+PNG entries are intentionally absent. TMG's JS export requires a project icon
+(root `icon.png` or `native.icon`), injects all density mipmaps
+(`mdpi`/`hdpi`/`xhdpi`/`xxhdpi`/`xxxhdpi`), and errors out if no icon is
+configured. Export also patches the binary AXML manifest (package, versionCode,
+versionName, label, orientation), aligns `.so` entries to 16 KB, and signs the
+APK with APK Signature Scheme v2 using `node:crypto`.
 Signing keys live in `~/.tmg-studio/keys/` (override with
 `TMR_ANDROID_KEY_DIR`); back them up before distributing.
 

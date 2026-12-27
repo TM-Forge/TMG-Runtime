@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release version (e.g. 0.1.0)
+        description: Release version (e.g. 1.0.0)
         required: true
-        default: '0.1.0'
+        default: '1.0.0'
   push:
     tags:
       - 'v*'
@@ -117,7 +117,25 @@ jobs:
           "$TOOLCHAIN/aarch64-linux-android26-clang" $CFLAGS -shared -Wl,-z,max-page-size=16384 $FILES -landroid -llog -laaudio -lm -ldl -o android-libs/arm64-v8a/libtmr.so
           "$TOOLCHAIN/x86_64-linux-android26-clang" $CFLAGS -shared -Wl,-z,max-page-size=16384 $FILES -landroid -llog -laaudio -lm -ldl -o android-libs/x86_64/libtmr.so
           ls -lh android-libs/*/libtmr.so
-          "$AAPT2" compile --dir platform/android/res -o build/tmr-android-res.zip
+          # The template ships no default launcher icons. A 1x1 transparent
+          # placeholder is compiled only to create the mipmap resource table
+          # entries; the placeholder PNGs are stripped from the template APK
+          # below and TMG export requires the project's own icon.png.
+          python3 - <<'PY'
+          import os, struct, zlib
+          def chunk(kind, data):
+              body = kind + data
+              return struct.pack('>I', len(data)) + body + struct.pack('>I', zlib.crc32(body) & 0xffffffff)
+          png = (b'\x89PNG\r\n\x1a\n'
+                 + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 6, 0, 0, 0))
+                 + chunk(b'IDAT', zlib.compress(b'\x00\x00\x00\x00\x00'))
+                 + chunk(b'IEND', b''))
+          for density in ('mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'):
+              d = f'build/android-res/mipmap-{density}'
+              os.makedirs(d, exist_ok=True)
+              open(f'{d}/ic_launcher.png', 'wb').write(png)
+          PY
+          "$AAPT2" compile --dir build/android-res -o build/tmr-android-res.zip
           "$AAPT2" link --manifest platform/android/AndroidManifest.xml -I "$ANDROID_JAR" -R build/tmr-android-res.zip -o build/tmr-android-base.apk --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 1.0.0
           python3 - <<'PY'
           import zipfile, os
@@ -125,6 +143,8 @@ jobs:
           out = 'build/tmr-android-template.apk'
           with zipfile.ZipFile(base, 'r') as zin, zipfile.ZipFile(out, 'w') as zout:
               for info in zin.infolist():
+                  if info.filename.startswith('res/mipmap-') and info.filename.endswith('/ic_launcher.png'):
+                      continue
                   zout.writestr(info, zin.read(info.filename))
               for abi in ('arm64-v8a', 'x86_64'):
                   data = open(f'android-libs/{abi}/libtmr.so', 'rb').read()
