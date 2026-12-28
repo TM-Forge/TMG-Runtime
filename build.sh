@@ -106,19 +106,35 @@ build_headless() {
     -lm -ldl -lpthread -o "$OUT/tmr-headless"
 }
 
+build_web() {
+  local wasm_cc="${WASM_CC:-}"
+  if [[ -z "$wasm_cc" ]]; then
+    if [[ -n "${ZIG:-}" && -x "${ZIG}" ]]; then wasm_cc="${ZIG} cc";
+    elif command -v zig >/dev/null 2>&1; then wasm_cc="zig cc";
+    else echo "error: set ZIG=/path/to/zig or WASM_CC to build the web runtime" >&2; exit 1; fi
+  fi
+  local web_flags="-std=c11 -D_GNU_SOURCE -Os -I$ROOT/core -I$ROOT/gfx -I$ROOT/platform ${TMR_WEB_CFLAGS:-}"
+  $wasm_cc -target wasm32-wasi-musl -mexec-model=reactor $web_flags \
+    "$ROOT/core/vm.c" "$ROOT/core/gc.c" "$ROOT/core/stdlib.c" "$ROOT/core/text.c" \
+    "$ROOT/platform/web.c" \
+    -Wl,--export-memory -Wl,-z,stack-size=1048576 -o "$OUT/temf.wasm"
+  ls -lh "$OUT/temf.wasm"
+}
+
 case "${1:-all}" in
   vm) build_vm_tools ;;
   fuzz) build_fuzz_tools ;;
   linux) build_linux ;;
   windows) build_windows ;;
   headless) build_headless ;;
+  web) build_web ;;
   all)
     build_vm_tools
     build_fuzz_tools
     build_linux
     ;;
   *)
-    echo "usage: $0 [vm|fuzz|linux|windows|headless|all]" >&2
+    echo "usage: $0 [vm|fuzz|linux|windows|headless|web|all]" >&2
     exit 2
     ;;
 esac

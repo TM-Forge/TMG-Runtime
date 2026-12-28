@@ -265,6 +265,7 @@ static uint64_t vm_splitmix64(uint64_t x) {
 
 /* Seed each VM from OS entropy plus per-VM/per-process state so random() is
  * not a fixed sequence replayed every time an exported game opens. */
+static uint64_t g_vm_seed_counter = 0;
 static uint64_t vm_seed_rng(const Vm *vm) {
   uint64_t seed = 0;
 #ifdef _WIN32
@@ -289,6 +290,7 @@ static uint64_t vm_seed_rng(const Vm *vm) {
   }
 #endif
   seed ^= (uint64_t)(uintptr_t)vm;
+  seed ^= __atomic_fetch_add(&g_vm_seed_counter, 0x9e3779b97f4a7c15ULL, __ATOMIC_RELAXED);
   seed = vm_splitmix64(seed);
   if (seed == 0) seed = 0x9e3779b97f4a7c15ULL;
   return seed;
@@ -688,6 +690,7 @@ static Value engine_call(Vm *vm, uint32_t id, const Value *args, int argc) {
     case EI_PRELOAD: {
       if (argc > 0) {
         Value arg = args[0];
+        if (vm->has_engine && vm->engine.preload_begin) vm->engine.preload_begin(vm->engine.ctx);
         if (vm->has_engine && vm->engine.preload) {
           if (tmr_value_is_string(arg)) {
             if (!vm->engine.preload(vm->engine.ctx, TMR_AS_STRING(arg)->chars)) vm->preload_failed++;
@@ -707,10 +710,18 @@ static Value engine_call(Vm *vm, uint32_t id, const Value *args, int argc) {
       bool reset = false;
       if (argc > 0 && !tmr_truthy(args[0])) reset = true;
       bool done = vm->preload_pending == 0;
-      if (reset) { vm->preload_pending = 0; vm->preload_failed = 0; }
+      if (vm->has_engine && vm->engine.check_preload) {
+        done = vm->engine.check_preload(vm->engine.ctx, reset);
+      } else if (reset) {
+        vm->preload_pending = 0;
+        vm->preload_failed = 0;
+      }
       return tmr_bool(done);
     }
     case EI_PRELOADFAILED:
+      if (vm->has_engine && vm->engine.preload_failed) {
+        return tmr_bool(vm->engine.preload_failed(vm->engine.ctx));
+      }
       return tmr_bool(vm->preload_failed > 0);
     case EI_UNLOAD:
       if (vm->has_engine && vm->engine.unload && argc > 0) {
@@ -720,7 +731,7 @@ static Value engine_call(Vm *vm, uint32_t id, const Value *args, int argc) {
     case EI_AUDIO_PLAY: {
       const char *path = argc > 0 ? arg_cstr(vm, args[0], buf, sizeof(buf)) : "";
       const char *type = argc > 1 ? arg_cstr(vm, args[1], buf2, sizeof(buf2)) : "sfx";
-      bool loop = argc > 2 && tmr_truthy(args[2]);
+      bool loop = argc > 2 ? tmr_truthy(args[2]) : (strcmp(type, "bgm") == 0);
       if (vm->has_engine && vm->engine.audio_play) vm->engine.audio_play(vm->engine.ctx, path, type, loop);
       return tmr_null();
     }
@@ -763,26 +774,32 @@ static Value engine_call(Vm *vm, uint32_t id, const Value *args, int argc) {
     }
     case EI_HITBOX: {
       if (argc < 6) return tmr_bool(false);
-      double x = tmr_to_number(vm, args[0]);
-      double y = tmr_to_number(vm, args[1]);
-      double bx = tmr_to_number(vm, args[2]);
-      double by = tmr_to_number(vm, args[3]);
-      double bw = tmr_to_number(vm, args[4]);
-      double bh = tmr_to_number(vm, args[5]);
+      for (int i = 0; i < 6; i++) {
+        if (!TMR_IS_NUMBER(args[i]) || !isfinite(tmr_as_number(args[i]))) return tmr_bool(false);
+      }
+      double x = tmr_as_number(args[0]);
+      double y = tmr_as_number(args[1]);
+      double bx = tmr_as_number(args[2]);
+      double by = tmr_as_number(args[3]);
+      double bw = tmr_as_number(args[4]);
+      double bh = tmr_as_number(args[5]);
       if (!(bw > 0) || !(bh > 0)) return tmr_bool(false);
       bool inside = x >= bx && x < bx + bw && y >= by && y < by + bh;
       return tmr_bool(inside);
     }
     case EI_CHECKHIT: {
       if (argc < 8) return tmr_bool(false);
-      double ax = tmr_to_number(vm, args[0]);
-      double ay = tmr_to_number(vm, args[1]);
-      double aw = tmr_to_number(vm, args[2]);
-      double ah = tmr_to_number(vm, args[3]);
-      double bx = tmr_to_number(vm, args[4]);
-      double by = tmr_to_number(vm, args[5]);
-      double bw = tmr_to_number(vm, args[6]);
-      double bh = tmr_to_number(vm, args[7]);
+      for (int i = 0; i < 8; i++) {
+        if (!TMR_IS_NUMBER(args[i]) || !isfinite(tmr_as_number(args[i]))) return tmr_bool(false);
+      }
+      double ax = tmr_as_number(args[0]);
+      double ay = tmr_as_number(args[1]);
+      double aw = tmr_as_number(args[2]);
+      double ah = tmr_as_number(args[3]);
+      double bx = tmr_as_number(args[4]);
+      double by = tmr_as_number(args[5]);
+      double bw = tmr_as_number(args[6]);
+      double bh = tmr_as_number(args[7]);
       if (!(aw > 0) || !(ah > 0) || !(bw > 0) || !(bh > 0)) return tmr_bool(false);
       bool overlap = ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
       return tmr_bool(overlap);

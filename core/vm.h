@@ -97,6 +97,9 @@ typedef struct TmrEngineOps {
   double (*touch_x)(void *ctx, int id, bool *valid);
   double (*touch_y)(void *ctx, int id, bool *valid);
   bool (*preload)(void *ctx, const char *path);
+  void (*preload_begin)(void *ctx);
+  bool (*check_preload)(void *ctx, bool reset);
+  bool (*preload_failed)(void *ctx);
   void (*unload)(void *ctx, const char *path);
   /* Installer/setup mode callbacks (NULL for normal games). */
   const char *(*setup_info)(void *ctx, const char *key);
