@@ -275,6 +275,8 @@ static const char *uninstall_cb(void *ctx, TmrSetup *s, const char *dest) {
   if (!s) return "Uninstall is not available.";
   wchar_t wdest[4096];
   utf8_to_wide(dest && *dest ? dest : s->dest, wdest, 4096);
+  size_t wlen = wcslen(wdest);
+  while (wlen > 3 && (wdest[wlen - 1] == L'\\' || wdest[wlen - 1] == L'/')) wdest[--wlen] = 0;
   if (!wdest[0] || _wcsicmp(wdest, L"C:\\") == 0 || _wcsicmp(wdest, L"C:") == 0) {
     snprintf(result, sizeof(result), "Refusing to remove an unsafe install folder.");
     return result;
@@ -288,7 +290,7 @@ static const char *uninstall_cb(void *ctx, TmrSetup *s, const char *dest) {
   if (self_inside) {
     wchar_t cmdline[8192];
     _snwprintf(cmdline, 8192,
-               L"cmd.exe /d /s /c \"ping 127.0.0.1 -n 2 >nul & rmdir /s /q \\\"%ls\\\"\"", wdest);
+               L"cmd.exe /d /s /c \"ping 127.0.0.1 -n 2 >nul & rmdir /s /q \"%ls\"\"", wdest);
     cmdline[8191] = 0;
     STARTUPINFOW si;
     memset(&si, 0, sizeof(si));
