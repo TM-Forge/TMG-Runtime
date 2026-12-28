@@ -12,6 +12,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 #include "vm.h"
@@ -255,11 +256,49 @@ int vm_verify_tslb(Vm *vm, const uint8_t *data, size_t size, char *err, size_t e
 
 /* ------------------------------- lifecycle ------------------------------- */
 
+static uint64_t vm_splitmix64(uint64_t x) {
+  x += 0x9e3779b97f4a7c15ULL;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+}
+
+/* Seed each VM from OS entropy plus per-VM/per-process state so random() is
+ * not a fixed sequence replayed every time an exported game opens. */
+static uint64_t vm_seed_rng(const Vm *vm) {
+  uint64_t seed = 0;
+#ifdef _WIN32
+  LARGE_INTEGER qpc;
+  QueryPerformanceCounter(&qpc);
+  seed ^= (uint64_t)qpc.QuadPart;
+  seed ^= (uint64_t)GetTickCount64() * 0x9e3779b97f4a7c15ULL;
+  seed ^= ((uint64_t)GetCurrentProcessId() << 32) ^ (uint64_t)GetCurrentThreadId();
+#else
+  int fd = open("/dev/urandom", O_RDONLY);
+  if (fd >= 0) {
+    ssize_t got = read(fd, &seed, sizeof(seed));
+    close(fd);
+    if (got != (ssize_t)sizeof(seed)) seed = 0;
+  }
+  if (!seed) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+      seed = ((uint64_t)ts.tv_sec * 1000000007ULL) ^ (uint64_t)ts.tv_nsec;
+    }
+    seed ^= ((uint64_t)getpid() << 32);
+  }
+#endif
+  seed ^= (uint64_t)(uintptr_t)vm;
+  seed = vm_splitmix64(seed);
+  if (seed == 0) seed = 0x9e3779b97f4a7c15ULL;
+  return seed;
+}
+
 Vm *vm_create(void) {
   Vm *vm = (Vm *)calloc(1, sizeof(Vm));
   if (!vm) abort();
   vm->next_gc = 1024 * 1024;
-  vm->rng_state = 0x9e3779b97f4a7c15ULL;
+  vm->rng_state = vm_seed_rng(vm);
   vm->audio_volume = 1.0;
   vm->audio_sfx_volume = 1.0;
   vm->audio_bgm_volume = 1.0;
