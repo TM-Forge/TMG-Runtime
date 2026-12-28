@@ -335,6 +335,8 @@ TmrApp *tmr_app_create(TmrPack *pack, char *err, size_t errlen) {
   app->pack = *pack;
   memset(pack, 0, sizeof(*pack));
   app->focused = true;
+  app->chrome_hover = -1;
+  app->chrome_pressed = -1;
   config_load(app);
   app->logical_width = app->cfg_width;
   app->logical_height = app->cfg_height;
@@ -463,12 +465,46 @@ static double scale_x(TmrApp *app) {
   return app->logical_width > 0 ? (double)app->canvas_width / app->logical_width : 1.0;
 }
 static double scale_y(TmrApp *app) {
-  return app->logical_height > 0 ? (double)app->canvas_height / app->logical_height : 1.0;
+  int game_h = app->logical_height - app->chrome_top;
+  return game_h > 0 ? (double)app->canvas_height / game_h : 1.0;
+}
+
+void tmr_app_update_canvas(TmrApp *app, int surface_w, int surface_h) {
+  if (!app) return;
+  int bar = 0;
+  if (app->chrome_top > 0) {
+    double sx = app->logical_width > 0 ? (double)surface_w / app->logical_width : 1.0;
+    bar = (int)(app->chrome_top * sx + 0.5);
+    if (bar < 0) bar = 0;
+  }
+  app->canvas_width = surface_w;
+  app->canvas_height = surface_h > bar ? surface_h - bar : 0;
+  if (app->vm) {
+    app->vm->canvas_width = app->canvas_width;
+    app->vm->canvas_height = app->canvas_height;
+  }
+}
+
+static int chrome_button_at(TmrApp *app, double x, double y) {
+  if (!app || app->chrome_top <= 0) return -1;
+  if (y < 0 || y >= app->chrome_top) return -1;
+  double W = app->logical_width > 0 ? app->logical_width : app->canvas_width;
+  double left = (W - 102.0) / 2.0;
+  if (x < left || x >= left + 102.0) return -1;
+  int idx = (int)((x - left) / 34.0);
+  if (idx < 0) idx = 0;
+  if (idx > 2) idx = 2;
+  return idx;
 }
 
 void tmr_app_pointer_motion(TmrApp *app, double x, double y) {
+  app->pointer_raw_x = x;
+  app->pointer_raw_y = y;
+  if (app->chrome_top > 0) app->chrome_hover = chrome_button_at(app, x, y);
+  double gy = y - app->chrome_top;
+  if (gy < 0) gy = 0;
   app->mouse_x = x * scale_x(app);
-  app->mouse_y = y * scale_y(app);
+  app->mouse_y = gy * scale_y(app);
   if (app->vm) {
     app->vm->mouse_x = app->mouse_x;
     app->vm->mouse_y = app->mouse_y;
@@ -476,6 +512,27 @@ void tmr_app_pointer_motion(TmrApp *app, double x, double y) {
 }
 
 void tmr_app_mouse_button(TmrApp *app, int button, int down) {
+  if (app->chrome_top > 0 && button == 0) {
+    int hit = chrome_button_at(app, app->pointer_raw_x, app->pointer_raw_y);
+    if (down) {
+      if (hit >= 0) {
+        app->chrome_pressed = hit;
+        return;
+      }
+      if (app->pointer_raw_y >= 0 && app->pointer_raw_y < app->chrome_top) return;
+    } else {
+      if (app->chrome_pressed >= 0) {
+        int pressed = app->chrome_pressed;
+        app->chrome_pressed = -1;
+        if (pressed == hit && app->platform_window_action) {
+          const char *action = pressed == 0 ? "minimize" : (pressed == 1 ? "toggleMaximize" : "close");
+          app->platform_window_action(app->platform_ctx, action);
+        }
+        return;
+      }
+      if (app->pointer_raw_y >= 0 && app->pointer_raw_y < app->chrome_top) return;
+    }
+  }
   if (button >= 0 && button < 3) app->mouse_down[button] = down != 0;
 }
 
@@ -496,6 +553,7 @@ void tmr_app_release_all_input(TmrApp *app) {
   for (int i = 0; i < app->key_count; i++) free(app->keys[i]);
   app->key_count = 0;
   for (int i = 0; i < 3; i++) app->mouse_down[i] = false;
+  app->chrome_pressed = -1;
   for (int i = 0; i < 4; i++) { app->touch_active[i] = false; app->touch_x[i] = 0; app->touch_y[i] = 0; }
 }
 
@@ -514,6 +572,82 @@ void tmr_app_focus_gain(TmrApp *app) {
 
 void tmr_app_clear_draw(TmrApp *app) {
   app->draw_count = 0;
+}
+
+static void chrome_quad(TmrApp *app, double x, double y, double w, double h,
+                        double r, double g, double b, double a,
+                        double rotation, double scale) {
+  if (app->draw_count >= TMR_MAX_DRAW_QUADS) return;
+  TmrQuad q;
+  memset(&q, 0, sizeof(q));
+  q.texture = NULL;
+  q.x = x; q.y = y; q.w = w; q.h = h;
+  q.u0 = 0; q.v0 = 0; q.u1 = 1; q.v1 = 1;
+  q.rotation = rotation; q.scale = scale; q.alpha = 1;
+  q.r = r; q.g = g; q.b = b; q.a = a;
+  app->draw_list[app->draw_count++] = q;
+}
+
+void tmr_app_prepare_chrome(TmrApp *app) {
+  if (!app || app->chrome_top <= 0) return;
+  double W = app->canvas_width;
+  double sx = app->logical_width > 0 ? (double)app->canvas_width / app->logical_width : 1.0;
+  if (sx <= 0) sx = 1.0;
+  double bar_h = app->chrome_top * sx;
+  if (bar_h <= 0) return;
+  int existing = app->draw_count;
+  for (int i = 0; i < existing; i++) app->draw_list[i].y += bar_h;
+
+  const double bg[3] = {0x20 / 255.0, 0x21 / 255.0, 0x24 / 255.0};
+  const double fg[3] = {0xe8 / 255.0, 0xea / 255.0, 0xed / 255.0};
+  const double hover[3] = {0x3b / 255.0, 0x3c / 255.0, 0x3f / 255.0};
+  const double pressed[3] = {0x68 / 255.0, 0x69 / 255.0, 0x6c / 255.0};
+  chrome_quad(app, 0, 0, W, bar_h, bg[0], bg[1], bg[2], 1.0, 0, 1);
+
+  double bw = 34.0 * sx;
+  double left = (W - 3.0 * bw) / 2.0;
+  if (left < 0) left = 0;
+  for (int i = 0; i < 3; i++) {
+    double bx = left + i * bw;
+    const double *fill = bg;
+    if (app->chrome_pressed == i) fill = pressed;
+    else if (app->chrome_hover == i) fill = hover;
+    if (fill != bg) chrome_quad(app, bx, 0, bw, bar_h, fill[0], fill[1], fill[2], 1.0, 0, 1);
+    double cx = bx + bw * 0.5;
+    double cy = bar_h * 0.5;
+    double t = 2.0 * sx;
+    if (i == 0) {
+      chrome_quad(app, cx - 5.0 * sx, cy - t * 0.5, 10.0 * sx, t, fg[0], fg[1], fg[2], 1.0, 0, 1);
+    } else if (i == 1) {
+      int maxed = app->platform_is_maximized ? app->platform_is_maximized(app->platform_ctx) : 0;
+      double gs = 10.0 * sx;
+      double gx = cx - gs * 0.5, gy = cy - gs * 0.5;
+      if (maxed) {
+        double off = 3.0 * sx;
+        double bxs = gx + off, bys = gy - off;
+        /* back square (top/right edges) */
+        chrome_quad(app, bxs, bys, gs, t, fg[0], fg[1], fg[2], 1.0, 0, 1);
+        chrome_quad(app, bxs + gs - t, bys, t, off * 2 + t, fg[0], fg[1], fg[2], 1.0, 0, 1);
+        /* front square */
+        chrome_quad(app, gx, gy, gs, t, fg[0], fg[1], fg[2], 1.0, 0, 1);
+        chrome_quad(app, gx, gy + gs - t, gs, t, fg[0], fg[1], fg[2], 1.0, 0, 1);
+        chrome_quad(app, gx, gy + t, t, gs - 2 * t, fg[0], fg[1], fg[2], 1.0, 0, 1);
+        chrome_quad(app, gx + gs - t, gy + t, t, gs - 2 * t, fg[0], fg[1], fg[2], 1.0, 0, 1);
+      } else {
+        chrome_quad(app, gx, gy, gs, t, fg[0], fg[1], fg[2], 1.0, 0, 1);
+        chrome_quad(app, gx, gy + gs - t, gs, t, fg[0], fg[1], fg[2], 1.0, 0, 1);
+        chrome_quad(app, gx, gy + t, t, gs - 2 * t, fg[0], fg[1], fg[2], 1.0, 0, 1);
+        chrome_quad(app, gx + gs - t, gy + t, t, gs - 2 * t, fg[0], fg[1], fg[2], 1.0, 0, 1);
+      }
+    } else {
+      double len = 14.1421356 * sx;
+      chrome_quad(app, cx - len * 0.5, cy - t * 0.5, len, t, fg[0], fg[1], fg[2], 1.0, 45, 1);
+      chrome_quad(app, cx - len * 0.5, cy - t * 0.5, len, t, fg[0], fg[1], fg[2], 1.0, -45, 1);
+    }
+  }
+
+  /* Maximize/restore glyph is driven by the platform maximized state. */
+  (void)0;
 }
 
 void tmr_app_fullscreen_changed(TmrApp *app, int fullscreen) {

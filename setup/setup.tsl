@@ -32,6 +32,8 @@ set maxed = false
 set hasIcon = false
 set optionLaunchLabel = "Launch game after installation"
 set optionMenuLabel = "Create a Start Menu shortcut"
+set uninstallMode = false
+set pressedControl = 0 - 1
 
 function dropLastChar(s):
   if s.length <= 0:
@@ -155,10 +157,15 @@ function drawHeader(W):
       sub = "Version " + infoVersion + "  |  " + infoStudio
     else:
       sub = "Version " + infoVersion
+  if uninstallMode:
+    sub = "Uninstall  |  " + infoVersion
   text(fitText(sub, W - 113 - 28, 14), 113, 82, 14, "#969696")
 
 function drawReady(W, H):
-  text("INSTALL LOCATION", 28, 156, 12, "#969696")
+  if uninstallMode:
+    text("UNINSTALL LOCATION", 28, 156, 12, "#969696")
+  else:
+    text("INSTALL LOCATION", 28, 156, 12, "#969696")
   set fieldW = W - 56 - 96
   set border = "#3c3c3c"
   if pathFocused:
@@ -170,18 +177,25 @@ function drawReady(W, H):
     shown = shown + "|"
   text(shown, 40, 184, 14, "#d4d4d4")
   set bx = W - 28 - 88
-  set bhover = hitbox(mouse.x, mouse.y, bx, 178, 88, 36)
-  drawButton(bx, 178, 88, 36, "Browse...", false, false, bhover)
-
-  text("OPTIONS", 28, 232, 12, "#969696")
-  drawCheckRow(28, 260, "Create a Desktop shortcut", optionDesktop, true)
-  drawCheckRow(28, 294, optionMenuLabel, optionMenu, true)
-  drawCheckRow(28, 328, optionLaunchLabel, optionLaunch, true)
+  if uninstallMode:
+    text("OPTIONS", 28, 232, 12, "#969696")
+    text("Removes the installed game, its shortcuts and its icon.", 28, 260, 14, "#d4d4d4")
+    text("This action cannot be undone.", 28, 288, 13, "#969696")
+  else:
+    set bhover = hitbox(mouse.x, mouse.y, bx, 178, 88, 36)
+    drawButton(bx, 178, 88, 36, "Browse...", false, false, bhover)
+    text("OPTIONS", 28, 232, 12, "#969696")
+    drawCheckRow(28, 260, "Create a Desktop shortcut", optionDesktop, true)
+    drawCheckRow(28, 294, optionMenuLabel, optionMenu, true)
+    drawCheckRow(28, 328, optionLaunchLabel, optionLaunch, true)
 
   if errorMsg.length > 0:
     text(errorMsg, 28, 374, 13, "#f44747")
   else:
-    text("Installs for the current user. No administrator rights required.", 28, 374, 13, "#969696")
+    if uninstallMode:
+      text("Uninstalls for the current user. No administrator rights required.", 28, 374, 13, "#969696")
+    else:
+      text("Installs for the current user. No administrator rights required.", 28, 374, 13, "#969696")
 
   rect(28, H - 68, W - 56, 1, "#3c3c3c")
   set by = H - 54
@@ -190,7 +204,10 @@ function drawReady(W, H):
   set ihover = hitbox(mouse.x, mouse.y, installX, by, 136, 36)
   set chover = hitbox(mouse.x, mouse.y, cancelX, by, 104, 36)
   drawButton(cancelX, by, 104, 36, "Cancel", false, false, chover)
-  drawButton(installX, by, 136, 36, "Install", true, false, ihover)
+  if uninstallMode:
+    drawButton(installX, by, 136, 36, "Uninstall", true, false, ihover)
+  else:
+    drawButton(installX, by, 136, 36, "Install", true, false, ihover)
 
 function drawInstalling(W, H):
   text("INSTALLING", 28, 156, 12, "#969696")
@@ -210,11 +227,17 @@ function drawInstalling(W, H):
 function drawDone(W, H):
   rect(28, 160, 44, 44, "#22c55e")
   image("_icons/check.png", 28, 160)
-  text("Installation complete", 88, 156, 24, "#d4d4d4")
-  text(infoTitle + " has been installed to:", 88, 194, 14, "#969696")
-  text(fitText(doneDest, W - 56, 15), 28, 222, 15, "#d4d4d4")
-  text(fitText(doneNote, W - 56, 14), 28, 254, 14, "#969696")
-  drawCheckRow(28, 294, optionLaunchLabel, optionLaunch, true)
+  if uninstallMode:
+    text("Uninstall complete", 88, 156, 24, "#d4d4d4")
+    text(infoTitle + " has been removed from:", 88, 194, 14, "#969696")
+    text(fitText(doneDest, W - 56, 15), 28, 222, 15, "#d4d4d4")
+    text(fitText(doneNote, W - 56, 14), 28, 254, 14, "#969696")
+  else:
+    text("Installation complete", 88, 156, 24, "#d4d4d4")
+    text(infoTitle + " has been installed to:", 88, 194, 14, "#969696")
+    text(fitText(doneDest, W - 56, 15), 28, 222, 15, "#d4d4d4")
+    text(fitText(doneNote, W - 56, 14), 28, 254, 14, "#969696")
+    drawCheckRow(28, 294, optionLaunchLabel, optionLaunch, true)
 
   rect(28, H - 68, W - 56, 1, "#3c3c3c")
   set by = H - 54
@@ -222,7 +245,8 @@ function drawDone(W, H):
   set openX = finishX - 8 - 136
   set fhover = hitbox(mouse.x, mouse.y, finishX, by, 120, 36)
   set ohover = hitbox(mouse.x, mouse.y, openX, by, 136, 36)
-  drawButton(openX, by, 136, 36, "Open Folder", false, false, ohover)
+  if not uninstallMode:
+    drawButton(openX, by, 136, 36, "Open Folder", false, false, ohover)
   drawButton(finishX, by, 120, 36, "Finish", true, false, fhover)
 
 function update(W, H):
@@ -237,12 +261,19 @@ function update(W, H):
 
   set down = mouse.down(0)
   set click = down and not prevMouse
-  if click and hoverControl == 0:
-    setup.window("minimize")
-  if click and hoverControl == 1:
-    setup.window("maximize")
-  if click and hoverControl == 2:
-    setup.quit()
+  set released = prevMouse and not down
+  if click and hoverControl >= 0:
+    pressedControl = hoverControl
+  if released:
+    set pc = pressedControl
+    pressedControl = 0 - 1
+    if pc >= 0 and pc == hoverControl:
+      if pc == 0:
+        setup.window("minimize")
+      if pc == 1:
+        setup.window("maximize")
+      if pc == 2:
+        setup.quit()
   set enterDown = key("enter")
   set escapeDown = key("escape")
   set enterPressed = enterDown and not prevEnter
@@ -281,22 +312,23 @@ function update(W, H):
       if hitbox(mouse.x, mouse.y, 28, 178, fieldW, 36):
         pathFocused = true
         clickedControl = 1
-      if hitbox(mouse.x, mouse.y, bx, 178, 88, 36):
-        pathFocused = false
-        set picked = setup.browseFolder(pathText)
-        if picked.length > 0:
-          pathText = picked
-          errorMsg = ""
-        clickedControl = 1
-      if hitbox(mouse.x, mouse.y, 28, 260, 420, 24):
-        optionDesktop = not optionDesktop
-        clickedControl = 0 - 1
-      if hitbox(mouse.x, mouse.y, 28, 294, 420, 24):
-        optionMenu = not optionMenu
-        clickedControl = 0 - 1
-      if hitbox(mouse.x, mouse.y, 28, 328, 420, 24):
-        optionLaunch = not optionLaunch
-        clickedControl = 0 - 1
+      if not uninstallMode:
+        if hitbox(mouse.x, mouse.y, bx, 178, 88, 36):
+          pathFocused = false
+          set picked = setup.browseFolder(pathText)
+          if picked.length > 0:
+            pathText = picked
+            errorMsg = ""
+          clickedControl = 1
+        if hitbox(mouse.x, mouse.y, 28, 260, 420, 24):
+          optionDesktop = not optionDesktop
+          clickedControl = 0 - 1
+        if hitbox(mouse.x, mouse.y, 28, 294, 420, 24):
+          optionMenu = not optionMenu
+          clickedControl = 0 - 1
+        if hitbox(mouse.x, mouse.y, 28, 328, 420, 24):
+          optionLaunch = not optionLaunch
+          clickedControl = 0 - 1
       set by = H - 54
       set installX = W - 28 - 136
       set cancelX = installX - 8 - 104
@@ -305,31 +337,54 @@ function update(W, H):
         clickedControl = 1
       if hitbox(mouse.x, mouse.y, installX, by, 136, 36):
         clickedControl = 1
-        if pathText.length == 0:
-          errorMsg = "Choose an install folder."
-        else:
-          errorMsg = ""
-          set started = setup.installStart(pathText, optionDesktop, optionMenu)
-          if started:
-            state = 1
-            progress = 0
-            statusMsg = "Preparing install folder..."
-            pathFocused = false
+        if uninstallMode:
+          pathFocused = false
+          set uninstallErr = setup.uninstall(pathText)
+          if uninstallErr.length > 0:
+            errorMsg = uninstallErr
           else:
-            errorMsg = setup.info("error")
-            if errorMsg.length == 0:
-              errorMsg = "Could not start the installation."
+            errorMsg = ""
+            doneDest = pathText
+            doneNote = "Installed files, shortcuts and icons were removed."
+            optionLaunch = false
+            state = 2
+        else:
+          if pathText.length == 0:
+            errorMsg = "Choose an install folder."
+          else:
+            errorMsg = ""
+            set started = setup.installStart(pathText, optionDesktop, optionMenu)
+            if started:
+              state = 1
+              progress = 0
+              statusMsg = "Preparing install folder..."
+              pathFocused = false
+            else:
+              errorMsg = setup.info("error")
+              if errorMsg.length == 0:
+                errorMsg = "Could not start the installation."
       if clickedControl == 0:
         pathFocused = false
     if enterPressed and not pathFocused and state == 0:
       if pathText.length > 0:
-        set started2 = setup.installStart(pathText, optionDesktop, optionMenu)
-        if started2:
-          state = 1
-          progress = 0
-          statusMsg = "Preparing install folder..."
+        if uninstallMode:
+          set uninstallErr2 = setup.uninstall(pathText)
+          if uninstallErr2.length > 0:
+            errorMsg = uninstallErr2
+          else:
+            errorMsg = ""
+            doneDest = pathText
+            doneNote = "Installed files, shortcuts and icons were removed."
+            optionLaunch = false
+            state = 2
         else:
-          errorMsg = setup.info("error")
+          set started2 = setup.installStart(pathText, optionDesktop, optionMenu)
+          if started2:
+            state = 1
+            progress = 0
+            statusMsg = "Preparing install folder..."
+          else:
+            errorMsg = setup.info("error")
   if state == 1:
     set step = setup.installStep()
     progress = step.percent
@@ -362,24 +417,26 @@ function update(W, H):
           errorMsg = "Could not install. Check the install folder and try again."
   if state == 2:
     if enterPressed:
-      if optionLaunch:
+      if optionLaunch and not uninstallMode:
         setup.launch(doneDest)
       setup.quit()
     if click:
       if hoverControl < 0:
         set clickedControl = 0
-        if hitbox(mouse.x, mouse.y, 28, 294, 420, 24):
-          optionLaunch = not optionLaunch
-          clickedControl = 1
+        if not uninstallMode:
+          if hitbox(mouse.x, mouse.y, 28, 294, 420, 24):
+            optionLaunch = not optionLaunch
+            clickedControl = 1
         set by = H - 54
         set finishX = W - 28 - 120
         set openX = finishX - 8 - 136
-        if hitbox(mouse.x, mouse.y, openX, by, 136, 36):
-          setup.openFolder(doneDest)
-          clickedControl = 1
+        if not uninstallMode:
+          if hitbox(mouse.x, mouse.y, openX, by, 136, 36):
+            setup.openFolder(doneDest)
+            clickedControl = 1
         if hitbox(mouse.x, mouse.y, finishX, by, 120, 36):
           clickedControl = 1
-          if optionLaunch:
+          if optionLaunch and not uninstallMode:
             setup.launch(doneDest)
           setup.quit()
 
@@ -413,10 +470,11 @@ function initOnce():
     modeName = setup.info("mode")
     isWindows = platformName == "windows"
     hasIcon = setup.info("hasIcon") == "1"
+    uninstallMode = setup.info("uninstall") == "1"
     pathText = setup.info("defaultDir")
     optionDesktop = setup.info("defaultDesktop") == "1"
     optionMenu = setup.info("defaultMenu") == "1"
-    optionLaunch = true
+    optionLaunch = not uninstallMode
     if modeName == "bundle":
       optionLaunchLabel = "Launch " + infoTitle + " after installation"
     else:

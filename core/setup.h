@@ -71,8 +71,10 @@ typedef struct TmrSetup {
   void (*window)(void *ctx, const char *action);
   int (*is_maximized)(void *ctx);
   const char *(*take_text)(void *ctx);
+  const char *(*uninstall)(void *ctx, struct TmrSetup *setup, const char *dest);
 
   int silent;
+  int uninstall_flag;
   int shortcut_desktop;
   int shortcut_menu;
   char dest_override[4096];
@@ -115,6 +117,8 @@ void tmr_setup_default_dest(const TmrSetup *s, char *out, size_t cap);
 int tmr_setup_install_start(TmrSetup *s, const char *dest, int desktop, int menu);
 void tmr_setup_install_step(TmrSetup *s, TmrSetupStep *out);
 int tmr_setup_run_silent(TmrSetup *s, char *err, size_t errlen);
+int tmr_setup_uninstall(TmrSetup *s, const char *dest, char *err, size_t errlen);
+void tmr_setup_remove_tree_path(const char *path);
 int tmr_setup_load_pack(TmrSetup *s, uint8_t **out_data, size_t *out_size, char *err, size_t errlen);
 int tmr_setup_load_icon(TmrSetup *s, char *err, size_t errlen);
 void tmr_setup_attach_engine(TmrApp *app, TmrSetup *s);

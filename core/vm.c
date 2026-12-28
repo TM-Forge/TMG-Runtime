@@ -817,6 +817,13 @@ static Value engine_call(Vm *vm, uint32_t id, const Value *args, int argc) {
                               : "";
       return tmr_obj_value(tmr_new_string_value(vm, value ? value : ""));
     }
+    case EI_SETUP_UNINSTALL: {
+      const char *dest = argc > 0 ? arg_cstr(vm, args[0], buf, sizeof(buf)) : "";
+      const char *value = (vm->has_engine && vm->engine.setup_uninstall)
+                              ? vm->engine.setup_uninstall(vm->engine.ctx, dest)
+                              : "Uninstall is not available.";
+      return tmr_obj_value(tmr_new_string_value(vm, value ? value : ""));
+    }
     default:
       return tmr_null();
   }

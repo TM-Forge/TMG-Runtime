@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+#include <sys/wait.h>
 #include "runtime.h"
 #include "wayland.h"
 
@@ -18,6 +20,36 @@ static void platform_fullscreen_hook(void *ctx, int fullscreen) {
   tmr_wayland_set_fullscreen((TmrWayland *)ctx, fullscreen);
 }
 
+
+static int platform_is_maximized_hook(void *ctx) { return tmr_wayland_is_maximized((TmrWayland *)ctx); }
+
+static void platform_window_action_hook(void *ctx, const char *action) {
+  tmr_wayland_window_action((TmrWayland *)ctx, action);
+}
+
+static int launch_uninstaller(const char *argv0) {
+  char self[4096];
+  ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+  if (n > 0) self[n] = 0;
+  else if (argv0) snprintf(self, sizeof(self), "%s", argv0);
+  else return 1;
+  char setup[4300];
+  snprintf(setup, sizeof(setup), "%s-setup", self);
+  if (access(setup, X_OK) != 0) {
+    fprintf(stderr, "TMR uninstaller not found: %s\n", setup);
+    return 1;
+  }
+  pid_t pid = fork();
+  if (pid < 0) return 1;
+  if (pid == 0) {
+    execl(setup, setup, "-uninstall", (char *)NULL);
+    _exit(127);
+  }
+  int status = 0;
+  if (waitpid(pid, &status, 0) < 0) return 1;
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
 static void platform_time_hook_placeholder(void) {}
 
 static void profile_hook(void *ctx, uint32_t func_idx, const char *name, int enter, double time_ms) {
@@ -29,10 +61,12 @@ int main(int argc, char **argv) {
   const char *pack_path = NULL;
   int max_frames = 0;
   int profile = 0;
+  int uninstall_requested = 0;
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--pack") == 0 && i + 1 < argc) pack_path = argv[++i];
     else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) max_frames = atoi(argv[++i]);
     else if (strcmp(argv[i], "--profile") == 0) profile = 1;
+    else if (strcmp(argv[i], "-uninstall") == 0 || strcmp(argv[i], "--uninstall") == 0) uninstall_requested = 1;
     else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
       printf("Usage: tmr [--pack <game.tmpk>] [--frames N] [--profile]\n");
       return 0;
@@ -42,6 +76,7 @@ int main(int argc, char **argv) {
     }
   }
   (void)platform_time_hook_placeholder;
+  if (uninstall_requested) return launch_uninstaller(argc > 0 ? argv[0] : NULL);
 
   TmrPack pack;
   memset(&pack, 0, sizeof(pack));
@@ -65,8 +100,8 @@ int main(int argc, char **argv) {
   }
 
   if (profile) vm_set_profile_hook(app->vm, profile_hook, NULL);
-  TmrWayland *wl = tmr_wayland_create(app->cfg_width, app->cfg_height, app->title,
-                                      app->app_id[0] ? app->app_id : "tmg.game", err, sizeof(err));
+  TmrWayland *wl = tmr_wayland_create_ex(app->cfg_width, app->cfg_height + 28, app->title,
+                                         app->app_id[0] ? app->app_id : "tmg.game", 1, err, sizeof(err));
   if (!wl) {
     fprintf(stderr, "TMR Wayland error: %s\n", err);
     tmr_app_destroy(app);
@@ -78,6 +113,9 @@ int main(int argc, char **argv) {
   tmr_wayland_set_app(wl, app);
   app->platform_ctx = wl;
   app->platform_set_fullscreen = platform_fullscreen_hook;
+  app->platform_window_action = platform_window_action_hook;
+  app->platform_is_maximized = platform_is_maximized_hook;
+  app->chrome_top = 28;
   app->logical_width = tmr_wayland_width(wl);
   app->logical_height = tmr_wayland_height(wl);
 
@@ -91,13 +129,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   app->vk = vk;
-  if (tmr_vk_width(vk) > 0) {
-    app->canvas_width = tmr_vk_width(vk);
-    app->canvas_height = tmr_vk_height(vk);
-    app->vm->canvas_width = app->canvas_width;
-    app->vm->canvas_height = app->canvas_height;
-  }
-
+  if (tmr_vk_width(vk) > 0) tmr_app_update_canvas(app, tmr_vk_width(vk), tmr_vk_height(vk));
   app->mixer = tmr_mixer_create(app, err, sizeof(err));
   if (!app->vm) return 1;
   if (!vm_start(app->vm, err, sizeof(err))) {
@@ -132,12 +164,7 @@ int main(int argc, char **argv) {
     if (elapsed < 0) elapsed = 0;
     last = now;
     int vw = tmr_vk_width(vk), vh = tmr_vk_height(vk);
-    if (vw > 0 && vh > 0) {
-      app->canvas_width = vw;
-      app->canvas_height = vh;
-      app->vm->canvas_width = vw;
-      app->vm->canvas_height = vh;
-    }
+    if (vw > 0 && vh > 0) tmr_app_update_canvas(app, vw, vh);
     double vm_now = now - start;
     app->vm->now_ms = vm_now;
     if (!vm_step(app->vm, vm_now, run_err, sizeof(run_err))) {
@@ -179,6 +206,7 @@ int main(int argc, char **argv) {
       TmrTextureResolve resolve;
       resolve.user = app;
       resolve.resolve = tmr_app_resolve_texture;
+      tmr_app_prepare_chrome(app);
       int rr = tmr_vk_render(vk, app->draw_list, app->draw_count, &resolve, run_err, sizeof(run_err));
       if (rr < 0) {
         fprintf(stderr, "TMR Vulkan error: %s\n", run_err);

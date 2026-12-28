@@ -420,6 +420,46 @@ static const char *take_text_cb(void *ctx) {
   return tmr_wayland_take_text((TmrWayland *)ctx);
 }
 
+static const char *uninstall_cb(void *ctx, TmrSetup *s, const char *dest) {
+  (void)ctx;
+  static char result[512];
+  result[0] = 0;
+  if (!s) return "Uninstall is not available.";
+  const char *home = getenv("HOME");
+  if (!home) home = "";
+  char data_home[4096];
+  const char *xdg_data = getenv("XDG_DATA_HOME");
+  if (xdg_data && *xdg_data) snprintf(data_home, sizeof(data_home), "%s", xdg_data);
+  else join_path(data_home, sizeof(data_home), home, ".local/share");
+  if (s->cfg.app_id[0]) {
+    char desktop_path[4096], icon_png[4096], icon_svg[4096], desktop_dir[4096], safe[512];
+    snprintf(desktop_path, sizeof(desktop_path), "%s/applications/%s.desktop", data_home, s->cfg.app_id);
+    unlink(desktop_path);
+    snprintf(icon_png, sizeof(icon_png), "%s/icons/hicolor/256x256/apps/%s.png", data_home, s->cfg.app_id);
+    unlink(icon_png);
+    snprintf(icon_svg, sizeof(icon_svg), "%s/icons/hicolor/scalable/apps/%s.svg", data_home, s->cfg.app_id);
+    unlink(icon_svg);
+    const char *xdg_desktop = getenv("XDG_DESKTOP_DIR");
+    if (xdg_desktop && *xdg_desktop) snprintf(desktop_dir, sizeof(desktop_dir), "%s", xdg_desktop);
+    else join_path(desktop_dir, sizeof(desktop_dir), home, "Desktop");
+    sanitize_name(s->cfg.title, safe, sizeof(safe));
+    char desktop_link[4096];
+    snprintf(desktop_link, sizeof(desktop_link), "%s/%s.desktop", desktop_dir, safe);
+    unlink(desktop_link);
+    char *argv[] = {"update-desktop-database", (char *)data_home, NULL};
+    (void)argv;
+  }
+  char target[4096];
+  if (dest && *dest) snprintf(target, sizeof(target), "%s", dest);
+  else snprintf(target, sizeof(target), "%s", s->dest);
+  if (!target[0] || strcmp(target, "/") == 0 || strcmp(target, home) == 0) {
+    snprintf(result, sizeof(result), "Refusing to remove an unsafe install folder.");
+    return result;
+  }
+  tmr_setup_remove_tree_path(target);
+  return result;
+}
+
 void tmr_linux_setup_backend_init(TmrSetup *s, TmrWayland *wl) {
   if (!s) return;
   s->backend_ctx = wl;
@@ -431,4 +471,5 @@ void tmr_linux_setup_backend_init(TmrSetup *s, TmrWayland *wl) {
   s->window = window_cb;
   s->is_maximized = is_maximized_cb;
   s->take_text = take_text_cb;
+  s->uninstall = uninstall_cb;
 }

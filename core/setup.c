@@ -122,6 +122,36 @@ static int setup_is_sep(char c) { return c == '/'; }
 static int setup_path_equal(const char *a, const char *b) { return strcmp(a, b) == 0; }
 #endif
 
+static int setup_file_exists(const char *path) {
+  if (!path || !*path) return 0;
+#ifdef _WIN32
+  wchar_t wpath[4096];
+  utf8_to_wide(path, wpath, 4096);
+  DWORD attr = GetFileAttributesW(wpath);
+  return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+#else
+  struct stat st;
+  return lstat(path, &st) == 0 && !S_ISDIR(st.st_mode);
+#endif
+}
+
+static int setup_copy_file(const char *from, const char *to) {
+  if (!from || !to || !*from || !*to) return 0;
+  FILE *in = setup_fopen(from, "rb");
+  if (!in) return 0;
+  FILE *out = setup_fopen(to, "wb");
+  if (!out) { fclose(in); return 0; }
+  unsigned char buf[65536];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+    if (fwrite(buf, 1, n, out) != n) { fclose(in); fclose(out); return 0; }
+  }
+  int ok = !ferror(in);
+  fclose(in);
+  if (fclose(out) != 0) ok = 0;
+  return ok;
+}
+
 static int setup_mkdir_one(const char *path) {
 #ifdef _WIN32
   wchar_t wpath[4096];
@@ -463,7 +493,10 @@ void tmr_setup_parse_args(TmrSetup *s, int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
     if (!a) continue;
-    if (strcmp(a, "/S") == 0 || strcmp(a, "/silent") == 0 ||
+    if (strcmp(a, "-uninstall") == 0 || strcmp(a, "--uninstall") == 0 ||
+        strcmp(a, "/uninstall") == 0) {
+      s->uninstall_flag = 1;
+    } else if (strcmp(a, "/S") == 0 || strcmp(a, "/silent") == 0 ||
         strcmp(a, "--silent") == 0 || strcmp(a, "-s") == 0) {
       s->silent = 1;
     } else if (strcmp(a, "/no-shortcuts") == 0 || strcmp(a, "--no-shortcuts") == 0) {
@@ -487,6 +520,11 @@ void tmr_setup_default_dest(const TmrSetup *s, char *out, size_t cap) {
   if (!s || !out || cap == 0) return;
   out[0] = 0;
   if (s->dest_override[0]) { snprintf(out, cap, "%s", s->dest_override); return; }
+  if (s->uninstall_flag && s->cfg.source_dir[0]) {
+    char marker[4096];
+    path_join(marker, sizeof(marker), s->cfg.source_dir, ".tmforge-installed");
+    if (setup_file_exists(marker)) { snprintf(out, cap, "%s", s->cfg.source_dir); return; }
+  }
   if (s->default_dir) s->default_dir(s->backend_ctx, &s->cfg, out, cap);
 }
 
@@ -684,6 +722,25 @@ static void install_finalize(TmrSetup *s) {
     char exe_path[4096];
     path_join(exe_path, sizeof(exe_path), s->dest, s->cfg.exe);
     setup_chmod_path(exe_path, 0755);
+#ifdef _WIN32
+    char setup_name[300];
+    snprintf(setup_name, sizeof(setup_name), "%s-setup.exe", s->cfg.name[0] ? s->cfg.name : "game");
+#else
+    char setup_name[300];
+    snprintf(setup_name, sizeof(setup_name), "%s-setup", s->cfg.name[0] ? s->cfg.name : "game");
+#endif
+    char setup_path[4096];
+    path_join(setup_path, sizeof(setup_path), s->dest, setup_name);
+    if (!setup_path_equal(s->cfg.self_path, setup_path) && setup_copy_file(s->cfg.self_path, setup_path)) {
+      setup_chmod_path(setup_path, 0755);
+    }
+    char marker_path[4096];
+    path_join(marker_path, sizeof(marker_path), s->dest, ".tmforge-installed");
+    FILE *mf = setup_fopen(marker_path, "wb");
+    if (mf) {
+      fprintf(mf, "%s\n%s\n", s->cfg.app_id, s->cfg.title);
+      fclose(mf);
+    }
   } else if (s->cfg.launcher[0]) {
     char launch_path[4096];
     path_join(launch_path, sizeof(launch_path), s->dest, s->cfg.launcher);
@@ -800,6 +857,7 @@ int tmr_setup_run_silent(TmrSetup *s, char *err, size_t errlen) {
   if (!s) return 0;
   char dest[4096];
   tmr_setup_default_dest(s, dest, sizeof(dest));
+  if (s->uninstall_flag) return tmr_setup_uninstall(s, dest, err, errlen);
   if (!tmr_setup_install_start(s, dest, s->shortcut_desktop, s->shortcut_menu)) {
     if (err && errlen) set_err(err, errlen, s->error);
     return 0;
@@ -810,6 +868,23 @@ int tmr_setup_run_silent(TmrSetup *s, char *err, size_t errlen) {
   } while (!step.done);
   if (!step.ok && err && errlen) set_err(err, errlen, step.error[0] ? step.error : "installation failed");
   return step.ok;
+}
+
+void tmr_setup_remove_tree_path(const char *path) {
+  setup_remove_tree(path);
+}
+
+int tmr_setup_uninstall(TmrSetup *s, const char *dest, char *err, size_t errlen) {
+  if (!s) { set_err(err, errlen, "Uninstall is not available."); return 0; }
+  char target[4096];
+  if (dest && *dest) snprintf(target, sizeof(target), "%s", dest);
+  else tmr_setup_default_dest(s, target, sizeof(target));
+  size_t n = strlen(target);
+  while (n > 1 && setup_is_sep(target[n - 1])) target[--n] = 0;
+  if (!s->uninstall) { set_err(err, errlen, "Uninstall is not supported by this setup build."); return 0; }
+  const char *result = s->uninstall(s->backend_ctx, s, target);
+  if (result && *result) { set_err(err, errlen, result); return 0; }
+  return 1;
 }
 
 static const char *setup_cb_info(void *ctx, const char *key) {
@@ -833,6 +908,7 @@ static const char *setup_cb_info(void *ctx, const char *key) {
 #endif
   }
   if (strcmp(key, "hasIcon") == 0) return s->icon_rgba ? "1" : "0";
+  if (strcmp(key, "uninstall") == 0) return s->uninstall_flag ? "1" : "0";
   if (strcmp(key, "maximized") == 0) {
     return (s->is_maximized && s->is_maximized(s->backend_ctx)) ? "1" : "0";
   }
@@ -901,6 +977,18 @@ static void setup_cb_window(void *ctx, const char *action) {
   if (s && s->window) s->window(s->backend_ctx, action ? action : "");
 }
 
+static const char *setup_cb_uninstall(void *ctx, const char *dest) {
+  TmrApp *app = (TmrApp *)ctx;
+  TmrSetup *s = app && app->setup_user ? (TmrSetup *)app->setup_user : NULL;
+  if (!s) return "Uninstall is not available.";
+  s->info_buf[0] = 0;
+  char errbuf[512] = {0};
+  if (!tmr_setup_uninstall(s, dest, errbuf, sizeof(errbuf))) {
+    snprintf(s->info_buf, sizeof(s->info_buf), "%s", errbuf[0] ? errbuf : "Uninstall failed.");
+  }
+  return s->info_buf;
+}
+
 static const char *setup_cb_text_input(void *ctx) {
   TmrApp *app = (TmrApp *)ctx;
   TmrSetup *s = app && app->setup_user ? (TmrSetup *)app->setup_user : NULL;
@@ -921,5 +1009,6 @@ void tmr_setup_attach_engine(TmrApp *app, TmrSetup *s) {
   ops->setup_quit = setup_cb_quit;
   ops->setup_window = setup_cb_window;
   ops->setup_text_input = setup_cb_text_input;
+  ops->setup_uninstall = setup_cb_uninstall;
   (void)parse_bool_str;
 }

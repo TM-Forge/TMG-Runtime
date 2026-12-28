@@ -36,6 +36,10 @@ typedef struct TmrApp {
 
   int logical_width, logical_height;
   int canvas_width, canvas_height;
+  int chrome_top;      /* reserved top-bar height in logical pixels (0 = none) */
+  int chrome_hover;
+  int chrome_pressed;
+  double pointer_raw_x, pointer_raw_y;
   int cfg_width, cfg_height;
   char title[256];
   char orientation[32];
@@ -59,6 +63,8 @@ typedef struct TmrApp {
   /* Platform hooks */
   void *platform_ctx;
   void (*platform_set_fullscreen)(void *ctx, int fullscreen);
+  void (*platform_window_action)(void *ctx, const char *action);
+  int (*platform_is_maximized)(void *ctx);
   double (*platform_time_ms)(void *ctx);
 
   double start_ms;
@@ -81,6 +87,8 @@ int tmr_app_resolve_texture(void *user, const char *path, const uint8_t **rgba, 
 bool tmr_app_key_pressed(TmrApp *app, const char *key);
 void tmr_app_fullscreen_changed(TmrApp *app, int fullscreen);
 void tmr_app_set_start_time(TmrApp *app, double ms);
+void tmr_app_update_canvas(TmrApp *app, int surface_w, int surface_h);
+void tmr_app_prepare_chrome(TmrApp *app);
 
 /* Mixer (core/mixer.c) */
 TmrMixer *tmr_mixer_create(TmrApp *app, char *err, size_t errlen);

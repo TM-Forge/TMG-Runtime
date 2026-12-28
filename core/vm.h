@@ -108,6 +108,7 @@ typedef struct TmrEngineOps {
   void (*setup_quit)(void *ctx);
   void (*setup_window)(void *ctx, const char *action);
   const char *(*setup_text_input)(void *ctx);
+  const char *(*setup_uninstall)(void *ctx, const char *dest);
 } TmrEngineOps;
 
 struct Vm {

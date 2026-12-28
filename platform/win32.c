@@ -229,6 +229,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
       if (w->app) w->app->quit_requested = 1;
       return 0;
     case WM_SIZE:
+      if (wparam == SIZE_MINIMIZED) {
+        if (w->app) tmr_app_release_all_input(w->app);
+        return 0;
+      }
       if (wparam != SIZE_MINIMIZED) {
         int nw = LOWORD(lparam), nh = HIWORD(lparam);
         if (nw > 0 && nh > 0) {
@@ -292,6 +296,13 @@ TmrWin32 *tmr_win32_create(int width, int height, const char *title,
 TmrWin32 *tmr_win32_create_ex(int width, int height, const char *title,
                               const char *app_id, int custom_frame, char *err, size_t errlen) {
   (void)app_id;
+  {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    typedef BOOL (WINAPI *SetDpiCtxFn)(HANDLE);
+    SetDpiCtxFn set_ctx = user32 ? (SetDpiCtxFn)(void (*)(void))GetProcAddress(user32, "SetProcessDpiAwarenessContext") : NULL;
+    if (set_ctx) set_ctx((HANDLE)(LONG_PTR)-4);
+    else SetProcessDPIAware();
+  }
   TmrWin32 *w = (TmrWin32 *)calloc(1, sizeof(TmrWin32));
   if (!w) abort();
   w->custom_frame = custom_frame ? 1 : 0;

@@ -135,6 +135,7 @@ static void safe_shortcut_name(const wchar_t *title, wchar_t *out, size_t cap) {
   if (!out[0]) _snwprintf(out, cap, L"Game");
 }
 
+static void write_uninstall_registry(TmrSetup *s, const wchar_t *dest);
 static void create_shortcuts_cb(void *ctx, TmrSetup *s, int desktop, int menu) {
   (void)ctx;
   const TmrSetupConfig *cfg = &s->cfg;
@@ -165,6 +166,7 @@ static void create_shortcuts_cb(void *ctx, TmrSetup *s, int desktop, int menu) {
     join_path(link_path, 4096, folder, link_name);
     create_shortcut_wide(link_path, target, dest, title, icon);
   }
+  if (strcmp(cfg->mode, "game") == 0) write_uninstall_registry(s, dest);
 }
 
 static void launch_cb(void *ctx, TmrSetup *s, const char *dest) {
@@ -202,6 +204,115 @@ static const char *take_text_cb(void *ctx) {
   return tmr_win32_take_text((TmrWin32 *)ctx);
 }
 
+static void delete_shortcuts_for_cb(void *ctx, TmrSetup *s) {
+  (void)ctx;
+  wchar_t title[256], safe[512], link_name[512], folder[MAX_PATH], link_path[4096];
+  utf8_to_wide(s->cfg.title, title, 256);
+  safe_shortcut_name(title, safe, 512);
+  _snwprintf(link_name, 512, L"%ls.lnk", safe);
+  link_name[511] = 0;
+  const int folders[] = {CSIDL_DESKTOPDIRECTORY, CSIDL_PROGRAMS};
+  for (int i = 0; i < 2; i++) {
+    if (FAILED(SHGetFolderPathW(NULL, folders[i], NULL, SHGFP_TYPE_CURRENT, folder))) continue;
+    join_path(link_path, 4096, folder, link_name);
+    DeleteFileW(link_path);
+  }
+}
+
+static void write_uninstall_registry(TmrSetup *s, const wchar_t *dest) {
+  const TmrSetupConfig *cfg = &s->cfg;
+  wchar_t key_path[1024];
+  wchar_t appid[256];
+  utf8_to_wide(cfg->app_id[0] ? cfg->app_id : "game", appid, 256);
+  _snwprintf(key_path, 1024, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\%ls", appid);
+  key_path[1023] = 0;
+  HKEY hk = NULL;
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, key_path, 0, NULL, 0, KEY_WRITE, NULL, &hk, NULL) != ERROR_SUCCESS) return;
+  wchar_t title[256], version[64], studio[256], name[256], setup_name[300], uninstall[4096], display_icon[4096];
+  utf8_to_wide(cfg->title, title, 256);
+  utf8_to_wide(cfg->version, version, 64);
+  utf8_to_wide(cfg->studio, studio, 256);
+  utf8_to_wide(cfg->name, name, 256);
+  _snwprintf(setup_name, 300, L"%ls-setup.exe", cfg->name[0] ? name : L"game");
+  join_path(uninstall, 4096, dest, setup_name);
+  wchar_t uninstall_cmd[4600];
+  _snwprintf(uninstall_cmd, 4600, L"\"%ls\" -uninstall", uninstall);
+  if (cfg->exe[0]) {
+    wchar_t exe[256];
+    utf8_to_wide(cfg->exe, exe, 256);
+    join_path(display_icon, 4096, dest, exe);
+  } else {
+    join_path(display_icon, 4096, dest, name);
+  }
+  RegSetValueExW(hk, L"DisplayName", 0, REG_SZ, (const BYTE *)title, (DWORD)((wcslen(title) + 1) * sizeof(wchar_t)));
+  RegSetValueExW(hk, L"DisplayVersion", 0, REG_SZ, (const BYTE *)version, (DWORD)((wcslen(version) + 1) * sizeof(wchar_t)));
+  RegSetValueExW(hk, L"Publisher", 0, REG_SZ, (const BYTE *)studio, (DWORD)((wcslen(studio) + 1) * sizeof(wchar_t)));
+  RegSetValueExW(hk, L"InstallLocation", 0, REG_SZ, (const BYTE *)dest, (DWORD)((wcslen(dest) + 1) * sizeof(wchar_t)));
+  RegSetValueExW(hk, L"DisplayIcon", 0, REG_SZ, (const BYTE *)display_icon, (DWORD)((wcslen(display_icon) + 1) * sizeof(wchar_t)));
+  RegSetValueExW(hk, L"UninstallString", 0, REG_SZ, (const BYTE *)uninstall_cmd, (DWORD)((wcslen(uninstall_cmd) + 1) * sizeof(wchar_t)));
+  wchar_t quiet[4700];
+  _snwprintf(quiet, 4700, L"\"%ls\" -uninstall /S", uninstall);
+  RegSetValueExW(hk, L"QuietUninstallString", 0, REG_SZ, (const BYTE *)quiet, (DWORD)((wcslen(quiet) + 1) * sizeof(wchar_t)));
+  DWORD one = 1;
+  RegSetValueExW(hk, L"NoModify", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+  RegSetValueExW(hk, L"NoRepair", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+  RegCloseKey(hk);
+}
+
+static void delete_uninstall_registry(TmrSetup *s) {
+  if (!s->cfg.app_id[0]) return;
+  wchar_t appid[256], key_path[1024];
+  utf8_to_wide(s->cfg.app_id, appid, 256);
+  _snwprintf(key_path, 1024, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\%ls", appid);
+  key_path[1023] = 0;
+  RegDeleteTreeW(HKEY_CURRENT_USER, key_path);
+}
+
+static const char *uninstall_cb(void *ctx, TmrSetup *s, const char *dest) {
+  (void)ctx;
+  static char result[512];
+  result[0] = 0;
+  if (!s) return "Uninstall is not available.";
+  wchar_t wdest[4096];
+  utf8_to_wide(dest && *dest ? dest : s->dest, wdest, 4096);
+  if (!wdest[0] || _wcsicmp(wdest, L"C:\\") == 0 || _wcsicmp(wdest, L"C:") == 0) {
+    snprintf(result, sizeof(result), "Refusing to remove an unsafe install folder.");
+    return result;
+  }
+  delete_shortcuts_for_cb(NULL, s);
+  delete_uninstall_registry(s);
+  wchar_t self[4096];
+  GetModuleFileNameW(NULL, self, 4096);
+  size_t dlen = wcslen(wdest);
+  int self_inside = _wcsnicmp(self, wdest, dlen) == 0 && (self[dlen] == L'\\' || self[dlen] == L'/' || self[dlen] == 0);
+  if (self_inside) {
+    wchar_t cmdline[8192];
+    _snwprintf(cmdline, 8192,
+               L"cmd.exe /d /s /c \"ping 127.0.0.1 -n 2 >nul & rmdir /s /q \\\"%ls\\\"\"", wdest);
+    cmdline[8191] = 0;
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof(pi));
+    wchar_t exe_cmd[8192];
+    wcscpy(exe_cmd, cmdline);
+    if (CreateProcessW(NULL, exe_cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+    } else {
+      snprintf(result, sizeof(result), "Could not schedule the uninstall cleanup.");
+    }
+  } else {
+    char dest_utf8[4096];
+    wide_to_utf8(wdest, dest_utf8, sizeof(dest_utf8));
+    tmr_setup_remove_tree_path(dest_utf8);
+  }
+  return result;
+}
+
 void tmr_win32_setup_backend_init(TmrSetup *s, TmrWin32 *w) {
   if (!s) return;
   s->backend_ctx = w;
@@ -213,4 +324,5 @@ void tmr_win32_setup_backend_init(TmrSetup *s, TmrWin32 *w) {
   s->window = window_cb;
   s->is_maximized = is_maximized_cb;
   s->take_text = take_text_cb;
+  s->uninstall = uninstall_cb;
 }
