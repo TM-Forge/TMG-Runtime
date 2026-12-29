@@ -30,6 +30,9 @@ struct TmrWin32 {
   char text_out[2048];
   size_t text_len;
   wchar_t pending_high;
+  int in_size_move;
+  TmrWin32FrameHook frame_hook;
+  void *frame_user;
 };
 
 static const wchar_t *WINDOW_CLASS = L"TmrGameWindow";
@@ -176,7 +179,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
   if (!w) return DefWindowProcW(hwnd, msg, wparam, lparam);
   switch (msg) {
     case WM_NCCALCSIZE:
-      if (wparam && w->custom_frame) {
+      if (w->custom_frame) {
+        // Both forms of WM_NCCALCSIZE (wParam TRUE with NCCALCSIZE_PARAMS and
+        // FALSE with a RECT) must keep the whole window as client area;
+        // letting DefWindowProc handle the FALSE form re-added the native
+        // caption/border above TMR's own TMA-style top bar.
+        if (!wparam) return 0;
         if (IsZoomed(hwnd)) {
           HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
           MONITORINFO mi;
@@ -220,11 +228,38 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         return 0;
       }
       break;
+    case WM_ERASEBKGND:
+      // The Vulkan swapchain covers the client area; never let GDI erase it
+      // to the stock black brush (that caused black patches after dragging
+      // part of the window off-screen).
+      return 1;
+    case WM_ENTERSIZEMOVE:
+      w->in_size_move = 1;
+      SetTimer(hwnd, 1, 16, NULL);
+      return 0;
+    case WM_EXITSIZEMOVE:
+      w->in_size_move = 0;
+      KillTimer(hwnd, 1);
+      return 0;
+    case WM_TIMER:
+      if (wparam == 1 && w->in_size_move && w->frame_hook) {
+        w->frame_hook(w->frame_user);
+        return 0;
+      }
+      break;
+    case WM_PAINT: {
+      if (w->in_size_move && w->frame_hook) w->frame_hook(w->frame_user);
+      PAINTSTRUCT ps;
+      BeginPaint(hwnd, &ps);
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
     case WM_CLOSE:
       w->quit_requested = 1;
       if (w->app) w->app->quit_requested = 1;
       return 0;
     case WM_DESTROY:
+      KillTimer(hwnd, 1);
       w->quit_requested = 1;
       if (w->app) w->app->quit_requested = 1;
       return 0;
@@ -286,6 +321,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     default:
       return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
 TmrWin32 *tmr_win32_create(int width, int height, const char *title,
@@ -319,7 +355,7 @@ TmrWin32 *tmr_win32_create_ex(int width, int height, const char *title,
   wc.lpfnWndProc = wnd_proc;
   wc.hInstance = w->hinstance;
   wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
-  wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+  wc.hbrBackground = NULL;
   HICON app_icon_big = (HICON)LoadImageW(w->hinstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
                                          GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
   HICON app_icon_small = (HICON)LoadImageW(w->hinstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
@@ -368,6 +404,12 @@ void tmr_win32_destroy(TmrWin32 *w) {
 }
 
 void tmr_win32_set_app(TmrWin32 *w, TmrApp *app) { w->app = app; }
+
+void tmr_win32_set_frame_hook(TmrWin32 *w, TmrWin32FrameHook hook, void *user) {
+  if (!w) return;
+  w->frame_hook = hook;
+  w->frame_user = user;
+}
 
 int tmr_win32_dispatch(TmrWin32 *w, int timeout_ms, char *err, size_t errlen) {
   (void)err; (void)errlen;

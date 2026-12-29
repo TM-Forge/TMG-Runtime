@@ -1003,7 +1003,9 @@ int tmr_vk_render(TmrVk *vk, const TmrQuad *quads, int quad_count, const TmrText
   if (r == VK_ERROR_OUT_OF_DATE_KHR) {
     vkDeviceWaitIdle(vk->device);
     destroy_swapchain(vk);
-    if (create_swapchain(vk, err, errlen) != 1) return -1;
+    // create_swapchain returns 2 while the window has zero size (live
+    // resize/minimize); that is not an error, just skip this frame.
+    if (create_swapchain(vk, err, errlen) == 0) return -1;
     return 0;
   }
   if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { vk_err(err, errlen, "vkAcquireNextImageKHR", r); return -1; }

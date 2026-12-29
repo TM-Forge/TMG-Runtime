@@ -130,7 +130,11 @@ static void cb_rect(void *ctx, double x, double y, double w, double h, const cha
   TmrQuad q;
   memset(&q, 0, sizeof(q));
   q.texture = NULL;
-  q.x = x; q.y = y; q.w = w; q.h = h;
+  // The quad shader scales around topLeft (matching image()); rect() keeps
+  // its historical center-anchored scaling/rotation, so offset its top-left.
+  q.x = x + w * (1.0 - scale) * 0.5;
+  q.y = y + h * (1.0 - scale) * 0.5;
+  q.w = w; q.h = h;
   q.u0 = 0; q.v0 = 0; q.u1 = 1; q.v1 = 1;
   q.rotation = rotation; q.scale = scale; q.alpha = 1;
   q.r = rgba[0]; q.g = rgba[1]; q.b = rgba[2]; q.a = a;
