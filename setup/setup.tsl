@@ -185,9 +185,16 @@ function drawReady(W, H):
     set bhover = hitbox(mouse.x, mouse.y, bx, 178, 88, 36)
     drawButton(bx, 178, 88, 36, "Browse...", false, false, bhover)
     text("OPTIONS", 28, 232, 12, "#969696")
-    drawCheckRow(28, 260, "Create a Desktop shortcut", optionDesktop, true)
-    drawCheckRow(28, 294, optionMenuLabel, optionMenu, true)
-    drawCheckRow(28, 328, optionLaunchLabel, optionLaunch, true)
+    # The Desktop shortcut row is Windows-only. On Linux it writes a
+    # ~/Desktop/*.desktop file that GNOME refuses to launch until the user
+    # allows it, so the Linux installer offers the application menu entry only.
+    if isWindows:
+      drawCheckRow(28, 260, "Create a Desktop shortcut", optionDesktop, true)
+      drawCheckRow(28, 294, optionMenuLabel, optionMenu, true)
+      drawCheckRow(28, 328, optionLaunchLabel, optionLaunch, true)
+    else:
+      drawCheckRow(28, 260, optionMenuLabel, optionMenu, true)
+      drawCheckRow(28, 294, optionLaunchLabel, optionLaunch, true)
 
   if errorMsg.length > 0:
     text(errorMsg, 28, 374, 13, "#f44747")
@@ -320,15 +327,23 @@ function update(W, H):
             pathText = picked
             errorMsg = ""
           clickedControl = 1
-        if hitbox(mouse.x, mouse.y, 28, 260, 420, 24):
-          optionDesktop = not optionDesktop
-          clickedControl = 0 - 1
-        if hitbox(mouse.x, mouse.y, 28, 294, 420, 24):
-          optionMenu = not optionMenu
-          clickedControl = 0 - 1
-        if hitbox(mouse.x, mouse.y, 28, 328, 420, 24):
-          optionLaunch = not optionLaunch
-          clickedControl = 0 - 1
+        if isWindows:
+          if hitbox(mouse.x, mouse.y, 28, 260, 420, 24):
+            optionDesktop = not optionDesktop
+            clickedControl = 0 - 1
+          if hitbox(mouse.x, mouse.y, 28, 294, 420, 24):
+            optionMenu = not optionMenu
+            clickedControl = 0 - 1
+          if hitbox(mouse.x, mouse.y, 28, 328, 420, 24):
+            optionLaunch = not optionLaunch
+            clickedControl = 0 - 1
+        else:
+          if hitbox(mouse.x, mouse.y, 28, 260, 420, 24):
+            optionMenu = not optionMenu
+            clickedControl = 0 - 1
+          if hitbox(mouse.x, mouse.y, 28, 294, 420, 24):
+            optionLaunch = not optionLaunch
+            clickedControl = 0 - 1
       set by = H - 54
       set installX = W - 28 - 136
       set cancelX = installX - 8 - 104
@@ -472,7 +487,11 @@ function initOnce():
     hasIcon = setup.info("hasIcon") == "1"
     uninstallMode = setup.info("uninstall") == "1"
     pathText = setup.info("defaultDir")
-    optionDesktop = setup.info("defaultDesktop") == "1"
+    # Linux never offers the Desktop shortcut, so never enable it either —
+    # otherwise a bundle config could create one with no row to turn it off.
+    optionDesktop = false
+    if isWindows:
+      optionDesktop = setup.info("defaultDesktop") == "1"
     optionMenu = setup.info("defaultMenu") == "1"
     optionLaunch = not uninstallMode
     if modeName == "bundle":
